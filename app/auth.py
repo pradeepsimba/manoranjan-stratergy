@@ -3,8 +3,8 @@ from __future__ import annotations
 """
 Whole-app login - a single shared username/password gate via a signed session
 cookie (not a browser-native Basic Auth popup), applied to every page/API
-route except /ws/dashboard (explicit user decision - the alert feature's
-live price feed) and /login itself. Ported from kotak-neo-order-tool's
+route except /login itself (/ws/dashboard checks the same cookie inside its
+handler since 2026-11-28; it sits on ws_router, not behind this router dependency). Ported from kotak-neo-order-tool's
 app/web/auth.py: constant-time credential comparison, a per-source-IP
 failed-login lockout, and a signed (itsdangerous) session cookie - no
 server-side session store needed.

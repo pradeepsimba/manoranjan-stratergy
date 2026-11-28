@@ -35,6 +35,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 import app.config as cfg
+from app.engine.log_throttle import log_throttled
 from app.engine.bn_pricing import (
     black_scholes,
     build_monthly_option_symbol,
@@ -208,7 +209,7 @@ def evaluate_entry(
     # as the [cooldown] log below.
     if (score_buy_ok or score_sell_ok) and not weight_filter_ok:
         direction_label = "BUY" if score_buy_ok else "SELL"
-        print(f"[filter] {direction_label} dropped — agreeing weight only "
+        log_throttled(f"bn-weight-{direction_label}", f"[filter] {direction_label} dropped — agreeing weight only "
               f"{agreeing_weight * 100:.1f}% (needed {agreeing_weight_min * 100:.0f}%)")
 
     # Cooldown skip log (2026-09-30, explicit user decision) — logged only
@@ -223,7 +224,7 @@ def evaluate_entry(
     # for ticks that were never going to fire anyway. This still logs every
     # genuinely-blocked signal, just not every no-op tick alongside it.
     if not cooldown_ok and (score_buy_ok or score_sell_ok) and weight_filter_ok:
-        print(f"[cooldown] Signal skipped — {cooldown_remaining_s:.1f}s remaining")
+        log_throttled("bn-cooldown", f"[cooldown] Signal skipped — {cooldown_remaining_s:.1f}s remaining")
 
     # Deep-ITM CE/PE strike/premium — computed unconditionally (both sides)
     # for the live dashboard's "what would this cost right now" display,
@@ -382,6 +383,12 @@ def evaluate_exit(trade: BNTrade, now: datetime, current_index_price: float,
     since entry, force a TIME_SCRATCH exit (the actual spread-crossing
     settlement price is applied by the caller at fill time — see
     trade.spread_penalty / BN_SPREAD_PENALTY_RS in config.py).
+
+    STALE NOTE (corrected 2026-11-28): the paragraph below describes the
+    2026-09-22 behaviour. Since 2026-10-29 the `live_premium` argument (the
+    real broker option price, when USE_REAL_OPTION_PRICES is on and a fresh
+    tick exists) IS used for the mark; the Black-Scholes value is only the
+    fallback.
 
     Always uses its own freshly-computed Black-Scholes mark — this used to
     accept a `live_premium_override` so the caller could substitute a real

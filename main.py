@@ -49,10 +49,13 @@ async def lifespan(app: FastAPI):
 
 # ── App ───────────────────────────────────────────────────────────────────────
 
-app = FastAPI(title="Bank Nifty Options Paper Trader", lifespan=lifespan)
+# docs_url/redoc_url/openapi_url=None (2026-11-28): FastAPI's default /docs, /redoc and /openapi.json were
+# reachable without login and listed every route and schema.
+app = FastAPI(title="Bank Nifty Options Paper Trader", lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)
 
 app.include_router(router)
-app.include_router(ws_router)   # /ws/dashboard - deliberately NOT behind login
+app.include_router(ws_router)   # /ws/dashboard - login cookie checked inside the handler
 
 
 @app.middleware("http")
@@ -61,7 +64,7 @@ async def _gate_static_assets(request: Request, call_next):
     # routes - they can't take a `dependencies=[Depends(require_login_page)]`
     # the way every other page/route in this app does, so they were a
     # silent 4th exception to the login gate beyond the 3 CLAUDE.md documents
-    # (/ws/dashboard, /login, /healthz) until this fix (2026-09-24, found in
+    # (/login, /healthz, formerly also /ws/dashboard) until this fix (2026-09-24, found in
     # review). No secrets live in these files, but serving the full
     # client-side trading-dashboard/manual-order JS to a caller with no
     # session cookie contradicts "every page and API route is login-gated"

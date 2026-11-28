@@ -23,6 +23,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 import app.config as cfg
+from app.engine.log_throttle import log_throttled
 from app.engine.nf_pricing import (
     black_scholes,
     build_weekly_option_symbol,
@@ -131,14 +132,14 @@ def evaluate_entry(
     # the full rationale.
     if (score_buy_ok or score_sell_ok) and not weight_filter_ok:
         direction_label = "BUY" if score_buy_ok else "SELL"
-        print(f"[filter] {direction_label} dropped — agreeing weight only "
+        log_throttled(f"nf-weight-{direction_label}", f"[filter] {direction_label} dropped — agreeing weight only "
               f"{agreeing_weight * 100:.1f}% (needed {agreeing_weight_min * 100:.0f}%)")
 
     # Cooldown skip log — see bn_entry_exit.py's identical block for the
     # full rationale (updated 2026-10-01 to use weight_filter_ok, not the
     # now-removed top2_direction_ok gate).
     if not cooldown_ok and (score_buy_ok or score_sell_ok) and weight_filter_ok:
-        print(f"[cooldown] Signal skipped — {cooldown_remaining_s:.1f}s remaining")
+        log_throttled("nf-cooldown", f"[cooldown] Signal skipped — {cooldown_remaining_s:.1f}s remaining")
 
     itm_iv: Optional[float] = None
     itm_ce_strike = itm_pe_strike = None

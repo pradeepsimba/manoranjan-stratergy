@@ -12,10 +12,10 @@ import app.config as cfg
 # ── Enumerations ──────────────────────────────────────────────────────────────
 
 class TradingPhase(Enum):
-    PRE_MARKET = "pre_market"   # Before 09:00 — idle
-    WAIT_ZONE  = "wait_zone"    # 09:15–09:30 — init, no scans
-    ACTIVE     = "active"       # 09:30–15:00 — scanning and trading
-    CUTOFF     = "cutoff"       # 15:00–15:30 — no new entries; exit management continues
+    PRE_MARKET = "pre_market"   # Before 09:15 — idle
+    WAIT_ZONE  = "wait_zone"    # 09:15 to SCAN_START (default 09:30) — init, no entries
+    ACTIVE     = "active"       # SCAN_START (09:30) to CUTOFF (15:00) — scanning and trading
+    CUTOFF     = "cutoff"       # CUTOFF (15:00) to 15:30 — no new entries; exit management continues
     CLOSED     = "closed"       # After 15:30 — session terminated
 
 

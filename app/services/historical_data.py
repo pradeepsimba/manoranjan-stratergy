@@ -76,6 +76,8 @@ async def _fetch(
     to_date:   str,
     *,
     update_api_status: bool = True,
+    max_pages: int = 1,
+    page_limit: int = 5000,
 ) -> Dict[str, Dict[str, List[Candle]]]:
     """
     update_api_status (2026-10-02, found in review — default True preserves
@@ -94,37 +96,111 @@ async def _fetch(
     wrongly, mask a real live-feed outage with a stale "API OK" from an
     unrelated successful fetch. Callers that shouldn't affect the live
     badge pass update_api_status=False.
+
+    max_pages / page_limit (2026-11-28): the vendor endpoint returns at most
+    `limit` rows (default 1000, max 5000) PER (stock, interval) and reports
+    `pagination.has_more_by_interval`; a longer range was silently truncated
+    to its FIRST 1000 bars. With max_pages == 1 (default) the request is
+    byte-for-byte the old one (no page/limit params, no paging) so live loads
+    are unchanged. With max_pages > 1 (backtest data loading) the request
+    carries ?page=N&limit=page_limit and keeps asking for the next page only
+    for the (stock, interval) pairs that still report has_more, up to
+    max_pages. Pages are offset-ordered by start_time, so concatenating them
+    keeps the series chronological. A failure on page 2+ keeps what was
+    already fetched (loudly logged); hitting max_pages with data still
+    pending is logged as truncation.
     """
-    url     = cfg.API_URL_TEMPLATE.format(cfg.API_HOST, from_date, to_date)
-    payload = [
-        {"stockname": s["stockname"], "stock_symbol": s["stock_symbol"],
-         "intervals": intervals}
-        for s in stocks
-    ]
-    try:
-        client = await _http()
-        resp   = await client.post(url, json=payload)
-        resp.raise_for_status()          # treat 4xx/5xx as an error, not as candle data
-        # Long ranges decode to tens of MB of candles — run the JSON decode in
-        # a worker thread so the event loop (dashboard WS, tick loop) never
-        # stalls behind a big fetch.
-        data   = await asyncio.to_thread(resp.json)
-        if update_api_status:
-            get_state().api_status = "API OK"
-    except Exception as e:
-        if update_api_status:
-            get_state().api_status = f"API Error: {e}"
-        print(f"Historical fetch error: {e}")
-        return {}
+    base_url = cfg.API_URL_TEMPLATE.format(cfg.API_HOST, from_date, to_date)
+    paged    = max_pages > 1
+    result: Dict[str, Dict[str, List[Candle]]] = {}
+    # symbol -> intervals still to fetch (None on page 1 = everything requested)
+    pending: Optional[Dict[str, List[str]]] = None
 
-    if not isinstance(data, list):
-        if update_api_status:
-            get_state().api_status = "API Error: unexpected response shape"
-        print(f"Historical fetch: expected a list, got {type(data).__name__}: {data!r:.200}")
-        return {}
+    for page in range(1, max(1, max_pages) + 1):
+        if pending is None:
+            batch = stocks
+            ivs_for = {s["stock_symbol"]: list(intervals) for s in stocks}
+        else:
+            batch = [s for s in stocks if s["stock_symbol"] in pending]
+            ivs_for = pending
+        payload = [
+            {"stockname": s["stockname"], "stock_symbol": s["stock_symbol"],
+             "intervals": ivs_for[s["stock_symbol"]]}
+            for s in batch
+        ]
+        url = f"{base_url}&page={page}&limit={page_limit}" if paged else base_url
+        try:
+            client = await _http()
+            resp   = await client.post(url, json=payload)
+            resp.raise_for_status()          # treat 4xx/5xx as an error, not as candle data
+            # Long ranges decode to tens of MB of candles — run the JSON decode in
+            # a worker thread so the event loop (dashboard WS, tick loop) never
+            # stalls behind a big fetch.
+            data   = await asyncio.to_thread(resp.json)
+            if update_api_status:
+                get_state().api_status = "API OK"
+        except Exception as e:
+            if page == 1:
+                if update_api_status:
+                    get_state().api_status = f"API Error: {e}"
+                print(f"Historical fetch error: {e}")
+                return {}
+            print(f"Historical fetch: page {page} failed, keeping the {page - 1} "
+                  f"page(s) already fetched (series may be truncated): {e}")
+            return result
 
-    # Candle construction is pure CPU over the decoded payload — also off-loop.
-    return await asyncio.to_thread(_build_result, data, intervals)
+        if not isinstance(data, list):
+            if page == 1:
+                if update_api_status:
+                    get_state().api_status = "API Error: unexpected response shape"
+                print(f"Historical fetch: expected a list, got {type(data).__name__}: {data!r:.200}")
+                return {}
+            print(f"Historical fetch: page {page} had an unexpected shape, stopping "
+                  f"(series may be truncated)")
+            return result
+
+        # Candle construction is pure CPU over the decoded payload — also off-loop.
+        part = await asyncio.to_thread(_build_result, data, intervals)
+        # (sym, iv) pairs whose page repeated/overlapped what we already hold (a server that ignores
+        # page/limit returns the same rows every time) - drop that page and stop asking for them,
+        # instead of re-fetching 40x and appending duplicate bars.
+        stalled = set()
+        for sym, node in part.items():
+            if sym not in result:
+                result[sym] = node
+            else:
+                for iv, bars in node.items():
+                    have = result[sym].setdefault(iv, [])
+                    if (bars and have and bars[0].start_time and have[-1].start_time
+                            and bars[0].start_time <= have[-1].start_time):
+                        stalled.add((sym, iv))
+                        print(f"Historical fetch: page {page} for {sym}/{iv} overlaps data already "
+                              f"fetched (server ignored paging?) - discarding it, stopping paging")
+                        continue
+                    have.extend(bars)
+
+        if not paged:
+            break
+        pending = {}
+        for node in data:
+            if not isinstance(node, dict):
+                continue
+            sym = node.get("stock_symbol", "")
+            pag = node.get("pagination")
+            hm  = pag.get("has_more_by_interval") if isinstance(pag, dict) else None
+            if not sym or not isinstance(hm, dict):
+                continue
+            more = [iv for iv in ivs_for.get(sym, [])
+                    if hm.get(iv) and (sym, iv) not in stalled and part.get(sym, {}).get(iv)]
+            if more:
+                pending[sym] = more
+        if not pending:
+            break
+    else:
+        print(f"Historical fetch: still had more pages for {len(pending or {})} symbol(s) "
+              f"after {max_pages} pages x {page_limit} rows - series truncated")
+
+    return result
 
 
 def _build_result(data: list, intervals: List[str]) -> Dict[str, Dict[str, List[Candle]]]:
@@ -160,23 +236,27 @@ async def _fetch_all(
     to_date:   str,
     *,
     update_api_status: bool = True,
+    max_pages: int = 1,
+    page_limit: int = 5000,
 ) -> Dict[str, Dict[str, List[Candle]]]:
     """
     Split stocks into HIST_BATCH_SIZE chunks and POST all chunks concurrently.
     For 500 stocks with batch=100: 5 parallel requests instead of one giant one.
     Failed batches are silently dropped so healthy batches still populate state.
-    update_api_status: see _fetch's own docstring.
+    update_api_status / max_pages / page_limit: see _fetch's own docstring.
     """
     if not stocks:
         return {}
     if len(stocks) <= cfg.HIST_BATCH_SIZE:
         return await _fetch(stocks, intervals, from_date, to_date,
-                            update_api_status=update_api_status)
+                            update_api_status=update_api_status,
+                            max_pages=max_pages, page_limit=page_limit)
 
     batches   = [stocks[i : i + cfg.HIST_BATCH_SIZE]
                  for i in range(0, len(stocks), cfg.HIST_BATCH_SIZE)]
     responses = await asyncio.gather(
-        *[_fetch(b, intervals, from_date, to_date, update_api_status=update_api_status)
+        *[_fetch(b, intervals, from_date, to_date, update_api_status=update_api_status,
+                 max_pages=max_pages, page_limit=page_limit)
           for b in batches],
         return_exceptions=True,
     )

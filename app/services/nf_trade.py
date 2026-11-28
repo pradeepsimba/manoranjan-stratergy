@@ -50,7 +50,10 @@ def place_paper_order(signal: NFSignal, now: datetime) -> NFTrade:
     if not _max_trades_ok(st.trades_today_combined):
         raise ValueError(f"Max {cfg.SCALP_MAX_TRADES_PER_DAY} trades/day reached")
 
-    order_id = f"NF-{now.strftime('%H%M%S')}-{next(_order_seq)}"
+    # Date included (2026-11-28): the per-process counter restarts at 1 and
+    # positions.order_id has no unique constraint, so a bare HHMMSS-n could
+    # repeat on another day (e.g. a leftover OPEN row from a crash).
+    order_id = f"NF-{now.strftime('%y%m%d-%H%M%S')}-{next(_order_seq)}"
     trade = open_trade_from_signal(signal, now, order_id)
     # Reuse the exact day_candle_color the entry gate saw at decision time —
     # see bn_trade.place_paper_order's identical comment (2026-10-14, found
@@ -227,8 +230,8 @@ def _settle(trade: NFTrade, now: datetime, exit_index_price: float,
 
 def check_tick_exit(now: datetime, current_index_price: float,
                     nf_closes_lookback: np.ndarray) -> Optional[NFTrade]:
-    """NF mirror of bn_trade.check_tick_exit — always synthetic, no real-LTP
-    override; same 2026-09-24 pending-exit fill-delay arm/retry pattern."""
+    """NF mirror of bn_trade.check_tick_exit — same pricing as BN (real broker
+    price when available, model fallback - the old "always synthetic" claim is stale); same 2026-09-24 pending-exit fill-delay arm/retry pattern."""
     st = get_state()
     trade = st.active_trade_nf
     if trade is None or trade.status != PositionStatus.OPEN:

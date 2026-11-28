@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 import app.config as cfg
 import app.services.settings as settings
-from app.auth import require_login
+from app.auth import COOKIE_NAME, is_logged_in, require_login
 from app.backtest.engine import run_backtest
 from app.backtest.signal_study import run_bn_leader_consensus_study
 from app.models import PositionStatus, closed_tail_closes, iv_lookback_closes
@@ -27,9 +27,8 @@ from app.ws.dashboard_ws import ws_manager
 IST = ZoneInfo("Asia/Kolkata")
 
 # Whole-app login (see app/auth.py) applied at the router level - every route
-# below requires it. The one deliberate exception, /ws/dashboard, lives on
-# ws_router at the bottom of this file instead, which carries no such
-# dependency.
+# below requires it. /ws/dashboard lives on ws_router at the bottom of this
+# file instead (no router-level dependency); its handler checks the same cookie itself.
 router = APIRouter(dependencies=[Depends(require_login)])
 ws_router = APIRouter()
 
@@ -286,7 +285,7 @@ async def pnl_report(report_date: str, instrument: str = "ALL") -> Dict[str, Any
 # BNSignal that feeds it).
 
 class ManualOrderRequest(BaseModel):
-    direction: str   # "BUY" (-> long ATM CE) | "SELL" (-> long ATM PE)
+    direction: str   # "BUY" (-> long deep-ITM CE) | "SELL" (-> long deep-ITM PE)
 
 
 @router.post("/api/manual-order")
@@ -715,11 +714,21 @@ async def list_backtests() -> List[Dict[str, Any]]:
 
 
 # ── Dashboard WebSocket ───────────────────────────────────────────────────────
-# On ws_router, not router - deliberately NOT behind login (explicit user
-# decision: the alert feature's live price feed stays open).
+# On ws_router, not router (a router-level dependency cannot reject a WebSocket
+# handshake cleanly), but since 2026-11-28 (explicit user request "fix the
+# strategy app problems") the handler itself requires the SAME signed session
+# cookie as every other route. It used to be open to anyone who could reach the
+# port and leaked funds, every trade, and the live decision internals. The
+# dashboard/alert pages are only served to logged-in users, and the browser
+# sends the cookie on the same-origin WebSocket handshake, so they keep working;
+# an expired session now needs a reload/re-login (before: the socket just stayed open).
 
 @ws_router.websocket("/ws/dashboard")
 async def dashboard_ws(websocket: WebSocket) -> None:
+    # Reject BEFORE accept(): Starlette answers the handshake with HTTP 403.
+    if not is_logged_in(websocket.cookies.get(COOKIE_NAME)):
+        await websocket.close(code=4401)
+        return
     await ws_manager.connect(websocket)
     try:
         while True:

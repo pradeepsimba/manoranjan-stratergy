@@ -1,3 +1,10 @@
+# Log rotation (2026-11-28): without it docker's json-file logs grow without bound, and the app prints a lot.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   app:
     build: .
@@ -8,6 +15,7 @@ services:
     # CADDY_CONTAINER_NAME/CADDY_PORT below) or the two deployments collide.
     container_name: ${APP_CONTAINER_NAME:-mano-app}
     restart: unless-stopped
+    logging: *default-logging
     environment:
       TZ: Asia/Kolkata
       # Connects to PostgreSQL running on the host machine.
@@ -52,6 +60,7 @@ services:
     image: caddy:2-alpine
     container_name: ${CADDY_CONTAINER_NAME:-mano-caddy}
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       # condition: service_healthy (added 2026-09-24, found in review) —
       # `app` defines a real HEALTHCHECK (Dockerfile) but nothing used to
@@ -88,6 +97,7 @@ services:
     image: nginx:1.27-alpine
     container_name: ${NGINX_CONTAINER_NAME:-mano-nginx}
     restart: unless-stopped
+    logging: *default-logging
     depends_on:
       # See caddy's identical depends_on comment above (2026-09-24, found in review).
       app:

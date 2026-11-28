@@ -35,7 +35,7 @@ earlier version of this docstring compared the two directly) —
 synthetic_depth sets bid_base = base*tilt and ask_base = base/tilt, so
 bid/ask ~= tilt^2 (jitter and the level-2 weighting don't change this to
 first order). A signal that only just barely clears
-BN_SCALP_SCORE_THRESHOLD/NF_SCALP_SCORE_THRESHOLD (0.08) produces
+BN_SCALP_SCORE_THRESHOLD/NF_SCALP_SCORE_THRESHOLD (default 0.30 since 2026-11-28; the 0.08 figure below is the old default, so recompute tilt for the live value) produces
 tilt ~= 1.48, i.e. a W-OBI ratio ~= 2.19 — still short of
 BN_WOBI_MIN_RATIO/NF_WOBI_MIN_RATIO's default 2.5 — not a rubber stamp that
 always passes once the score fires.

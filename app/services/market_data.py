@@ -639,6 +639,13 @@ class MarketDataService:
                     if is_nf_atm_pe: st.nf_atm_pe_ltp = ltp
                 return
 
+        # Option contracts are only used for their 1m real-price cache above. The direct feed publishes 5m
+        # lines for them too (it is subscribed to both intervals for every symbol), and those used to fall
+        # through and be upserted into st.candles_5m[<option symbol>] as if they were stocks (never read,
+        # never evicted) and wake the engine loop for nothing. Fixed 2026-11-28.
+        if symbol in self._option_symbols:
+            return
+
         if interval != "5m":
             return
 

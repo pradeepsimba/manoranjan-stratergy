@@ -20,8 +20,8 @@ import json
 import time
 from typing import Callable, Iterable, Optional
 
-# No message (tick or heartbeat) for this long = treat the channel as dead and let the websocket
-# path carry the data. The server sends a heartbeat every second when idle.
+# No message (tick or heartbeat) for this long = treat the channel as dead (with LIVE_TICKS_WS_FALLBACK=true the
+# websocket path carries the data; in direct-only mode there is no fallback and the feed-health gate blocks trading). The server sends a heartbeat every second when idle.
 LIVE_TIMEOUT_S = 5.0
 # readline() waits at most this long for ANY line (tick or heartbeat). The server heartbeats every
 # second, so this much silence means the link is dead (e.g. a half-open TCP connection after the feed

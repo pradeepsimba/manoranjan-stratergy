@@ -55,7 +55,10 @@ def place_paper_order(signal: BNSignal, now: datetime) -> BNTrade:
     if not _max_trades_ok(st.trades_today_combined):
         raise ValueError(f"Max {cfg.SCALP_MAX_TRADES_PER_DAY} trades/day reached")
 
-    order_id = f"BN-{now.strftime('%H%M%S')}-{next(_order_seq)}"
+    # Date included (2026-11-28): the per-process counter restarts at 1 and
+    # positions.order_id has no unique constraint, so a bare HHMMSS-n could
+    # repeat on another day (e.g. a leftover OPEN row from a crash).
+    order_id = f"BN-{now.strftime('%y%m%d-%H%M%S')}-{next(_order_seq)}"
     trade = open_trade_from_signal(signal, now, order_id)
     # Reuse the EXACT day_candle_color the entry gate saw at decision time
     # (2026-10-14, found in review) if the signal carries one —
@@ -297,7 +300,12 @@ def check_tick_exit(now: datetime, current_index_price: float,
     touched. Returns the closed trade, or None if still open (or nothing is
     open).
 
-    ALWAYS uses evaluate_exit's own synthetic Black-Scholes mark — no real-
+    STALE NOTE (corrected 2026-11-28): the sentence below describes the
+    2026-09-22 behaviour. Since 2026-10-29 the settlement premium DOES use the
+    real broker option price when available (live_premium=option_prices.
+    exit_mark(trade) is passed to resolve_delayed_exit_premium); the model
+    price is only the fallback. Original text: ALWAYS uses evaluate_exit's own
+    synthetic Black-Scholes mark — no real-
     option-LTP override (removed 2026-09-22, explicit user decision). That
     override let a real market tick snap the price straight past the
     strategy's whole ±₹2-3 target/stop bracket the instant one arrived
@@ -370,7 +378,7 @@ def force_close(now: datetime, current_index_price: float,
     """Square off the active trade unconditionally (used for the 15:30 EOD
     flat, and — with label="MANUAL EXIT" — the dashboard's manual Exit
     button; same target/stop-agnostic close either way, only the log label differs).
-    See check_tick_exit's docstring — always synthetic, no real-LTP override.
+    See check_tick_exit's docstring (its "always synthetic" claim is stale: real broker price is used when available, model price is the fallback).
 
     Settles at evaluate_exit's raw mark minus trade.spread_penalty
     (2026-10-02, explicit user decision — every real exit fill crosses the

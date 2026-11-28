@@ -5,8 +5,9 @@ Timing orchestrator — drives the Bank Nifty options paper-trading session:
 
   PRE_MARKET  → idle (fixed instrument universe — nothing to fetch/screen)
   WAIT_ZONE   → 09:15: historical data load + WebSocket subscribe
-  ACTIVE      → 09:30: evaluate every newly-closed 5m BankNifty bar; manage
-                the single active trade's exit every ~100ms
+  ACTIVE      → 09:30 (SCAN_START setting): tick-driven entry evaluation for BN
+                and NF (every live tick, min 5 ms apart, 100 ms fallback when
+                quiet); manage each active trade's exit on the same pass
   CUTOFF      → 15:00: no new entries; exit management keeps running
   CLOSED      → 15:30: square off, log daily summary
 """
@@ -22,6 +23,7 @@ from typing import TYPE_CHECKING, List, Optional
 from zoneinfo import ZoneInfo
 
 import app.config as cfg
+from app.engine.log_throttle import log_throttled
 from app.engine import bn_breakout, scalp_signals
 from app.engine.bn_entry_exit import _leader_qty_surge, _stock_qty_threshold, evaluate_entry
 from app.engine.bn_pricing import build_monthly_option_symbol, get_atm_strike
@@ -502,7 +504,7 @@ class SchedulerService:
         print("=== ACTIVE: tick-driven engine open ===")
         st = get_state()
         while not _past(cfg.SESSION_END_HOUR, cfg.SESSION_END_MIN):
-            fallback_s = max(0.01, cfg.TICK_EVAL_INTERVAL_MS / 1000.0)   # re-read: it is a dynamic setting
+            fallback_s = max(0.01, cfg.TICK_EVAL_INTERVAL_MS / 1000.0)   # static config attribute (not a dynamic setting); re-read each pass is harmless
             pass_started = time.monotonic()
             # The engine's own gate must not depend on the dashboard push loop (which can stall on a hung
             # browser client): refresh feed health here too. Cheap (a few comparisons).
@@ -576,7 +578,7 @@ class SchedulerService:
         # hazard (found in review, 2026-09-24) — without it, a restored open
         # trade got ZERO target/stop/time-scratch checking for the entire
         # reload window, easily longer than the strategy's own ~12s
-        # time-stop, defeating the whole ₹2-3 bracket it depends on.
+        # time-stop, defeating the whole premium target/stop bracket it depends on (BN_SCALP_TARGET_RS/STOP_RS).
         price = st.bn_index_ltp if st.bn_index_ltp > 0 else bn_candles[-1].close
         # closed_tail_closes() excludes the still-forming last bar before
         # feeding estimate_iv — see its own docstring for why (this was the
@@ -718,7 +720,7 @@ class SchedulerService:
             with_trend = ((signal.direction == "BUY" and day_color == "GREEN") or
                          (signal.direction == "SELL" and day_color == "RED"))
             if with_trend:
-                print(f"[filter] {signal.direction} dropped — trend-following "
+                log_throttled(f"bn-trend-follow-{signal.direction}", f"[filter] {signal.direction} dropped — trend-following "
                       f"({day_color} day, BN_REQUIRE_AGAINST_TREND is on)")
                 diagnostic.no_trade_reason = (
                     f"{signal.direction} is WITH today's {day_color} trend (against-trend only)")
@@ -733,7 +735,7 @@ class SchedulerService:
             against_trend = ((signal.direction == "BUY" and day_color == "RED") or
                              (signal.direction == "SELL" and day_color == "GREEN"))
             if against_trend:
-                print(f"[filter] {signal.direction} dropped — counter-trend "
+                log_throttled(f"bn-counter-trend-{signal.direction}", f"[filter] {signal.direction} dropped — counter-trend "
                       f"({day_color} day, BN_REQUIRE_WITH_TREND is on)")
                 diagnostic.no_trade_reason = (
                     f"{signal.direction} is AGAINST today's {day_color} trend (with-trend only)")
@@ -747,7 +749,7 @@ class SchedulerService:
         # before arming, mutate diagnostic before publishing it below.
         if signal is not None and cfg.BN_REQUIRE_MIN_VOLATILITY:
             if is_flat_market(bn_candles, cfg.FLAT_MARKET_LOOKBACK_BARS, cfg.BN_MIN_VOLATILITY_PTS):
-                print(f"[filter] {signal.direction} dropped — flat market "
+                log_throttled(f"bn-flat-{signal.direction}", f"[filter] {signal.direction} dropped — flat market "
                       f"(range below {cfg.BN_MIN_VOLATILITY_PTS}pts, BN_REQUIRE_MIN_VOLATILITY is on)")
                 diagnostic.no_trade_reason = (
                     f"Market too flat (range below {cfg.BN_MIN_VOLATILITY_PTS}pts)")
@@ -864,7 +866,7 @@ class SchedulerService:
             with_trend = ((signal.direction == "BUY" and day_color == "GREEN") or
                          (signal.direction == "SELL" and day_color == "RED"))
             if with_trend:
-                print(f"[filter] {signal.direction} dropped — trend-following "
+                log_throttled(f"nf-trend-follow-{signal.direction}", f"[filter] {signal.direction} dropped — trend-following "
                       f"({day_color} day, NF_REQUIRE_AGAINST_TREND is on)")
                 diagnostic.no_trade_reason = (
                     f"{signal.direction} is WITH today's {day_color} trend (against-trend only)")
@@ -876,7 +878,7 @@ class SchedulerService:
             against_trend = ((signal.direction == "BUY" and day_color == "RED") or
                              (signal.direction == "SELL" and day_color == "GREEN"))
             if against_trend:
-                print(f"[filter] {signal.direction} dropped — counter-trend "
+                log_throttled(f"nf-counter-trend-{signal.direction}", f"[filter] {signal.direction} dropped — counter-trend "
                       f"({day_color} day, NF_REQUIRE_WITH_TREND is on)")
                 diagnostic.no_trade_reason = (
                     f"{signal.direction} is AGAINST today's {day_color} trend (with-trend only)")
@@ -886,7 +888,7 @@ class SchedulerService:
         # _tick_entries above (2026-10-23, explicit user decision).
         if signal is not None and cfg.NF_REQUIRE_MIN_VOLATILITY:
             if is_flat_market(nf_candles, cfg.FLAT_MARKET_LOOKBACK_BARS, cfg.NF_MIN_VOLATILITY_PTS):
-                print(f"[filter] {signal.direction} dropped — flat market "
+                log_throttled(f"nf-flat-{signal.direction}", f"[filter] {signal.direction} dropped — flat market "
                       f"(range below {cfg.NF_MIN_VOLATILITY_PTS}pts, NF_REQUIRE_MIN_VOLATILITY is on)")
                 diagnostic.no_trade_reason = (
                     f"Market too flat (range below {cfg.NF_MIN_VOLATILITY_PTS}pts)")

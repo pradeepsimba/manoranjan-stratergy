@@ -110,7 +110,11 @@ async def load_backtest_data(db, from_d: date, to_d: date,
     # the live dashboard's "API" health badge, which is meant to reflect the
     # actual live feed, not a user-triggered backtest's own data load.
     stocks_raw, ibars = await asyncio.gather(
-        _fetch_all(stock_list, [tf], fetch_from, fetch_to, update_api_status=False),
+        # max_pages: the vendor caps each response at `limit` rows per stock
+        # (default 1000 = ~13 sessions of 5m bars) and a long range plus warmup
+        # exceeds that; page until has_more is false (5000 x 40 = 200k bars).
+        _fetch_all(stock_list, [tf], fetch_from, fetch_to, update_api_status=False,
+                   max_pages=40, page_limit=5000),
         db.get_bn_index_bars(fetch_from, fetch_to),
     )
 

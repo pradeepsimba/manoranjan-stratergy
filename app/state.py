@@ -38,7 +38,7 @@ class AppState:
         self.live_feed_ok: bool       = True
         self.api_status: str          = "—"
 
-        # ── Candle stores — BankNifty index + the 12 BN stocks, all keyed by
+        # ── Candle stores — BankNifty/Nifty 50 index + their constituent stocks (BN 14 / NF 51), all keyed by
         # TOKEN. Capped at 300 bars (deque maxlen set on assignment). ─────────
         self.candles_5m: Dict[str, List[Candle]] = {}
         # deque(maxlen=...), not a plain list — MarketDataService._upsert_list
@@ -108,7 +108,7 @@ class AppState:
         # checks now.
         self.bn_trades_today: int = 0
 
-        # ── Live-price ticker push (100ms delta broadcast) ────────────────────
+        # ── Live-price ticker push (dirty-symbol set flushed by the scheduler's tick-update push loop) ────────────────────
         self.dirty_ticks_push: set = set()
 
         # ── 15m support/resistance levels (Stock Candles panel only, unrelated

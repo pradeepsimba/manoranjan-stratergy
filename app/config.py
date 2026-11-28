@@ -70,7 +70,7 @@ POSTGRES_DSN = os.getenv(
 )
 
 # Whole-app login (see app/auth.py) - single shared credential, gates every
-# page/API route except /ws/dashboard and /login itself. Same credential the
+# page/API route except /login itself (/ws/dashboard checks the same cookie in its handler). Same credential the
 # Settings page used to gate on its own before this covered the whole app.
 SETTINGS_USER     = os.getenv("SETTINGS_USER", "admin")
 # Direct live-tick channel from the feed process (see app/services/direct_feed.py). Both must be set
@@ -383,7 +383,7 @@ NSE_TRADING_HOLIDAYS = frozenset({
 
 NF_OPTION_UNDERLYING = "NIFTY"
 
-# The 12 highest-weighted of the 32 (by real-world NSE index weight) — drive
+# The 12 highest-weighted of the 51 NF_ALL_STOCKS (by real-world NSE index weight) — drive
 # the leader-vote + volume-surge gates, same role BN_LEADER_STOCKS plays.
 NF_LEADER_STOCKS: Dict[str, str] = {
     "HDFC BANK":                "HDFCBANK",
@@ -431,7 +431,7 @@ NF_PRICE_ALERT_ATTR: Dict[str, str] = {
     "HINDUSTAN UNILEVER":       "NF_PRICE_ALERT_PTS_HUL",
 }
 
-# All 47 stocks fetched/displayed — the 35 beyond the leaders never feed the
+# All NF_ALL_STOCKS (51 stocks) fetched/displayed — those beyond the 12 leaders never feed the
 # entry decision but are kept for parity with the BN universe's own
 # "leaders + extras" shape.
 NF_ALL_STOCKS: Dict[str, str] = {
@@ -1105,11 +1105,11 @@ _DEFAULTS: Dict[str, Any] = {
     "BN_SCALP_TIME_STOP_S": 12.0,
     "NF_SCALP_TIME_STOP_S": 12.0,
     # Cooldown between scalp trades (2026-10-01, found in review — see the
-    # now-removed static declaration's own comment above). bt=True: this
-    # same cooldown gate (evaluate_entry's last_exit_time check) is what
-    # backtest's _try_entry relies on too (BTPosition.last_exit_time), so a
-    # per-run override genuinely changes simulated trade spacing — same
-    # reasoning as SCALP_MAX_TRADES_PER_DAY below.
+    # now-removed static declaration's own comment above). Backtest uses the
+    # same gate (evaluate_entry's last_exit_time check) but a per-run override
+    # is effectively a no-op there (corrected 2026-11-28): decisions are once
+    # per 5m bar, so it only blocks a same-bar re-entry (any value 1..300
+    # behaves identically) and does not model trade spacing.
     # 2026-11-28 (explicit user decision, "give gap to trades"): default raised 15 -> 60 s. On
     # 2026-11-23 the 15 s gap let BN and NF each re-fire off the same signal every ~16 s and the
     # shared cap of 5 was spent in 35 s (4 stop hits).

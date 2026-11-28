@@ -720,7 +720,7 @@ function runBacktest() {
       overrides = JSON.parse(ovrRaw);
       if (typeof overrides !== 'object' || Array.isArray(overrides)) throw new Error('not an object');
     } catch (e) {
-      toast('Overrides must be a JSON object, e.g. {"BN_TARGET_POINTS": 40}', 'err');
+      toast('Overrides must be a JSON object, e.g. {"BN_SCALP_TARGET_RS": 6}', 'err');
       return;
     }
   }

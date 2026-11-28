@@ -164,16 +164,19 @@ SPEC: List[Dict[str, Any]] = [
     # since 2026-09-23" throughout this doc's own history, but was actually
     # still a plain static config.py attribute with no SPEC entry at all; a
     # user looking for it on the Settings page correctly found nothing
-    # there). bt=True: the same cooldown gate (evaluate_entry's
-    # last_exit_time check) is what backtest's _try_entry relies on too
-    # (BTPosition.last_exit_time), so a per-run override genuinely changes
-    # simulated trade spacing — unlike time-stop above, not a silent no-op.
+    # there). bt stays True, but (corrected 2026-11-28) a backtest per-run
+    # override is effectively a NO-OP: backtest runs evaluate_entry once per
+    # 5m bar with now = the bar START and Portfolio.last_exit_time = the exit
+    # bar's start, so elapsed is 0 s for a same-bar re-entry (always blocked,
+    # for any value >= 1) and >= 300 s for every later bar (never blocked,
+    # since the max is 300). Not a code defect - there is no sub-bar time to
+    # model - but it does NOT simulate trade spacing.
     _s("BN_SCALP_COOLDOWN_S", "BankNifty cooldown (s)", "float", "Scalp Timing",
        min_=1, max_=300, step=1,
-       help_="Block new entries for this many seconds after a trade closes (win, loss, or time-scratch) — prevents immediately re-firing off the same still-settling move."),
+       help_="Block new entries for this many seconds after a trade closes (win, loss, or time-scratch) — prevents immediately re-firing off the same still-settling move. Live only for practical purposes: a backtest decides once per 5m bar, so it can only block a re-entry in the SAME bar as the exit and does not model trade spacing (any value from 1 to 300 behaves identically there)."),
     _s("NF_SCALP_COOLDOWN_S", "Nifty 50 cooldown (s)", "float", "Scalp Timing",
        min_=1, max_=300, step=1,
-       help_="Block new entries for this many seconds after a trade closes (win, loss, or time-scratch) — prevents immediately re-firing off the same still-settling move."),
+       help_="Block new entries for this many seconds after a trade closes (win, loss, or time-scratch) — prevents immediately re-firing off the same still-settling move. Live only for practical purposes: a backtest decides once per 5m bar, so it can only block a re-entry in the SAME bar as the exit and does not model trade spacing (any value from 1 to 300 behaves identically there)."),
     # Added to this group 2026-09-25 (explicit user decision — target/stop
     # control from Settings). bt=True (the default, no override needed) —
     # unlike time-stop above, app/backtest/engine.py's _try_exit DOES
@@ -595,6 +598,23 @@ async def load_and_apply(db) -> None:
             print(f"Settings: ignoring invalid stored override {k}={v!r} ({e})")
 
     if valid:
+        # Mutually-exclusive trend filters (2026-11-28): a stored
+        # *_REQUIRE_WITH_TREND=True row left over from before the
+        # *_REQUIRE_AGAINST_TREND default became True now conflicts with that
+        # default, which used to make the validation below revert the WHOLE
+        # Scalp Timing group (dropping unrelated overrides such as cooldown
+        # or the trading windows). Drop only the conflicting pair's stored
+        # rows here (they fall back to the code defaults) and keep the rest.
+        dyn_defaults = cfg.dynamic_defaults()
+        for inst in ("BN", "NF"):
+            ag, wi = f"{inst}_REQUIRE_AGAINST_TREND", f"{inst}_REQUIRE_WITH_TREND"
+            if valid.get(ag, dyn_defaults[ag]) and valid.get(wi, dyn_defaults[wi]):
+                dropped = [k for k in (ag, wi) if k in valid]
+                for k in dropped:
+                    valid.pop(k, None)
+                print(f"Settings: stored {inst} trend filters conflict (against-trend and "
+                      f"with-trend both ON) - dropped stored {dropped}, using defaults for "
+                      f"those; other overrides kept")
         try:
             validate_scalp_windows(effective_state(valid))
         except ValueError as e:

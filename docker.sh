@@ -85,7 +85,7 @@ case "$ACTION" in
     deploy|--deploy|start|--start)
         echo "=== Deploying Docker services in background ==="
         docker compose up -d --build
-        bash "$(dirname "$0")/ssl.sh"
+        bash "$(dirname "$0")/ssl.sh" || echo "WARNING: ssl.sh (certificate renewal) failed - containers are already up; fix certbot/snap separately."
         ;;
     stop|--stop|down|--down)
         echo "=== Stopping Docker services ==="
