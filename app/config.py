@@ -1141,10 +1141,10 @@ _DEFAULTS: Dict[str, Any] = {
     # change being deployed, but fully toggleable live with no restart if it
     # doesn't hold up — this is a real behavior change (cuts trade volume by
     # roughly 90%), not a bug fix, so it's a dynamic setting, not hardcoded.
-    # 2026-11-28 (explicit user decision): default switched True -> False. The live settings already had
-    # both overridden to False (2026-11-24 export); the 2026-10-12 analysis behind True is in CLAUDE.md.
-    "BN_REQUIRE_AGAINST_TREND": False,
-    "NF_REQUIRE_AGAINST_TREND": False,
+    # 2026-11-28: switched to False earlier that day, then back to True (explicit user decision) after the
+    # review showed with-trend entries lost (-32,267 vs +1,283 against-trend, 2026-10-12 analysis).
+    "BN_REQUIRE_AGAINST_TREND": True,
+    "NF_REQUIRE_AGAINST_TREND": True,
 
     # Opposite of the filter above (2026-10-23, explicit user decision) —
     # "only trade WITH today's established trend" instead of against it.
@@ -1158,10 +1158,10 @@ _DEFAULTS: Dict[str, Any] = {
     # conventional "trade with the trend" wisdom, but NOT what this app's
     # own real trade history showed (see BN_REQUIRE_AGAINST_TREND's
     # comment above) — offered as an available lever, not a recommendation.
-    # 2026-11-28 (explicit user decision): default switched False -> True. Must never be True together with
-    # the matching *_REQUIRE_AGAINST_TREND (rejected by validate_scalp_windows); that one is now False.
-    "BN_REQUIRE_WITH_TREND": True,
-    "NF_REQUIRE_WITH_TREND": True,
+    # 2026-11-28: briefly True, back to False (explicit user decision). Must never be True together with
+    # the matching *_REQUIRE_AGAINST_TREND (rejected by validate_scalp_windows); that one is now True.
+    "BN_REQUIRE_WITH_TREND": False,
+    "NF_REQUIRE_WITH_TREND": False,
 
     # Flat-market entry filter (2026-10-23, explicit user decision — "don't
     # trade in a flat market" toggle). Gated at the CALLER level in
