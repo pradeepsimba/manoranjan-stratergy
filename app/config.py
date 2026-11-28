@@ -1106,8 +1106,11 @@ _DEFAULTS: Dict[str, Any] = {
     # backtest's _try_entry relies on too (BTPosition.last_exit_time), so a
     # per-run override genuinely changes simulated trade spacing — same
     # reasoning as SCALP_MAX_TRADES_PER_DAY below.
-    "BN_SCALP_COOLDOWN_S": 15.0,
-    "NF_SCALP_COOLDOWN_S": 15.0,
+    # 2026-11-28 (explicit user decision, "give gap to trades"): default raised 15 -> 60 s. On
+    # 2026-11-23 the 15 s gap let BN and NF each re-fire off the same signal every ~16 s and the
+    # shared cap of 5 was spent in 35 s (4 stop hits).
+    "BN_SCALP_COOLDOWN_S": 60.0,
+    "NF_SCALP_COOLDOWN_S": 60.0,
     # Target/stop on the OPTION PREMIUM itself (₹), added to this group
     # 2026-09-25 (explicit user decision — Settings page target/stop
     # control): frozen onto the trade at entry same as time-stop above, and
@@ -1138,8 +1141,10 @@ _DEFAULTS: Dict[str, Any] = {
     # change being deployed, but fully toggleable live with no restart if it
     # doesn't hold up — this is a real behavior change (cuts trade volume by
     # roughly 90%), not a bug fix, so it's a dynamic setting, not hardcoded.
-    "BN_REQUIRE_AGAINST_TREND": True,
-    "NF_REQUIRE_AGAINST_TREND": True,
+    # 2026-11-28 (explicit user decision): default switched True -> False. The live settings already had
+    # both overridden to False (2026-11-24 export); the 2026-10-12 analysis behind True is in CLAUDE.md.
+    "BN_REQUIRE_AGAINST_TREND": False,
+    "NF_REQUIRE_AGAINST_TREND": False,
 
     # Opposite of the filter above (2026-10-23, explicit user decision) —
     # "only trade WITH today's established trend" instead of against it.
@@ -1153,8 +1158,10 @@ _DEFAULTS: Dict[str, Any] = {
     # conventional "trade with the trend" wisdom, but NOT what this app's
     # own real trade history showed (see BN_REQUIRE_AGAINST_TREND's
     # comment above) — offered as an available lever, not a recommendation.
-    "BN_REQUIRE_WITH_TREND": False,
-    "NF_REQUIRE_WITH_TREND": False,
+    # 2026-11-28 (explicit user decision): default switched False -> True. Must never be True together with
+    # the matching *_REQUIRE_AGAINST_TREND (rejected by validate_scalp_windows); that one is now False.
+    "BN_REQUIRE_WITH_TREND": True,
+    "NF_REQUIRE_WITH_TREND": True,
 
     # Flat-market entry filter (2026-10-23, explicit user decision — "don't
     # trade in a flat market" toggle). Gated at the CALLER level in
@@ -1169,8 +1176,9 @@ _DEFAULTS: Dict[str, Any] = {
     # the same ₹/point move is a much bigger % move for NF) — picked from
     # this app's own recorded 5m-bar ranges (BN's quietest observed 3-bar
     # stretches were single digits to ~20pts; NF scaled proportionally).
-    "BN_REQUIRE_MIN_VOLATILITY": False,
-    "NF_REQUIRE_MIN_VOLATILITY": False,
+    # 2026-11-28 (explicit user decision): default switched False -> True (flat-market skip ON).
+    "BN_REQUIRE_MIN_VOLATILITY": True,
+    "NF_REQUIRE_MIN_VOLATILITY": True,
     "BN_MIN_VOLATILITY_PTS": 20.0,
     "NF_MIN_VOLATILITY_PTS": 10.0,
 
