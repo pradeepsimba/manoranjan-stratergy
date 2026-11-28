@@ -1129,7 +1129,9 @@ _DEFAULTS: Dict[str, Any] = {
     # 2026-09-25 (explicit user decision). NOT frozen onto a trade — it
     # gates whether a NEW trade can open, read live every check via
     # risk_guardrails.max_trades_ok, same as the trading windows above.
-    "SCALP_MAX_TRADES_PER_DAY": 5,
+    # 2026-11-28 (explicit user decision): default raised 5 -> 100. The old cap of 5 used to bound a same-signal
+    # re-entry burst (all 5 spent in 35 s on 2026-11-23); now only the 60 s cooldown and the entry filters do.
+    "SCALP_MAX_TRADES_PER_DAY": 100,
 
     # Trend-fade entry filter (2026-10-12, data-driven decision — real trade
     # history analysis of 1200 live trades showed WITH-trend entries (BUY on

@@ -205,7 +205,7 @@ Trade dict fields: `direction, entryIndexPrice, entryTime, target, currentSl, sl
 | `BN_SCALP_COOLDOWN_S`, `NF_SCALP_COOLDOWN_S` | float | 60 (was 15 until 2026-11-28) | 1 / 300 / 1 | yes (but see section 12: a no-op in backtest) |
 | `BN_SCALP_TARGET_RS`, `NF_SCALP_TARGET_RS` | float | 6.00 | 0.25 / 50 / 0.25 | yes |
 | `BN_SCALP_STOP_RS`, `NF_SCALP_STOP_RS` | float | 4.00 | 0.25 / 50 / 0.25 | yes |
-| `SCALP_MAX_TRADES_PER_DAY` (shared) | int | 5 | 1 / 200 | yes |
+| `SCALP_MAX_TRADES_PER_DAY` (shared) | int | 100 (was 5 until 2026-11-28) | 1 / 200 | yes |
 | `BN_REQUIRE_AGAINST_TREND`, `NF_...` | bool | **True** (briefly False on 2026-11-28, restored) | - | no |
 | `BN_REQUIRE_WITH_TREND`, `NF_...` | bool | False (briefly True on 2026-11-28, reverted) | - | no |
 | `BN_REQUIRE_MIN_VOLATILITY`, `NF_...` | bool | **True** (was False until 2026-11-28) | - | no |
@@ -344,6 +344,7 @@ python main.py                  # local: http://0.0.0.0:8080 (needs reachable Po
 - 2026-09-23 backtest to processes; 09-24 look-ahead/incomplete-day/hard-fail/VARCHAR fixes; 09-23 broadcast-timeout fix; 09-24 nginx stale-DNS fix, healthcheck-gated proxies; 09-24 auth documented, PWA added; 09-25 funds corruption guard.
 - 2026-10-20 P&L report page/endpoint (fees applied post hoc because live P&L is gross).
 - 2026-11-28 `BN/NF_REQUIRE_MIN_VOLATILITY` default switched False -> True (user: "skip entries in flat market true"), also set live.
+- 2026-11-28 `SCALP_MAX_TRADES_PER_DAY` default raised 5 -> 100 (user decision, set live and in code). The cap-of-5 analyses in 5a/the 2026-11-23 incident describe the old limit.
 - 2026-11-28 score threshold was raised 0.30 -> 0.50 at user request, then RESTORED to 0.30 after analysing all 25 recorded trades (see config.py comment: scores 0.30-0.51 only, no win-rate gain above 0.30; 22/25 trades were with-trend and lost -1,818 on RED days; only 3 against-trend SELL-on-GREEN trades won +308, all scores 0.30-0.31). Earlier text: raised 0.30 -> 0.50 (config.py, static, restart needed). Reason: 5-day review showed gross loss/trade ~ the simulated 2x spread (no signal edge). Risk: score is a weighted average % deviation, 0.50 may rarely fire; step back toward 0.40 if no entries for days. With 0.50 the W-OBI filter still can never fail.
 - 2026-11-28 (later) user: "make that change" after review: against-trend ON and with-trend OFF restored in code defaults AND live (supersedes the two entries just below/above about these filters).
 - 2026-11-28 `BN/NF_REQUIRE_WITH_TREND` default switched False -> True (user: "only trade today's trend true"), also set live. NOTE: the 2026-10-12 analysis found with-trend entries were the losing ones (-32,267 vs +1,283 against-trend); re-check P&L after a few days.
