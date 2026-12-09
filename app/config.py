@@ -74,7 +74,9 @@ POSTGRES_DSN = os.getenv(
 # Settings page used to gate on its own before this covered the whole app.
 SETTINGS_USER     = os.getenv("SETTINGS_USER", "admin")
 # Direct live-tick channel from the feed process (see app/services/direct_feed.py). Both must be set
-# to enable it; "host:port", e.g. "host.docker.internal:8091". Unset = websocket path only.
+# to enable it. Two forms: "host:port" (plain TCP, strategy app on the SAME machine as the feeder), e.g.
+# "host.docker.internal:8091"; or a "wss://host:port/live" URL (strategy app on ANOTHER machine; the token is then
+# one of the feeder's WEB_FEED_TOKENS). Unset = websocket path only.
 DIRECT_FEED_ADDR  = os.getenv("DIRECT_FEED_ADDR", "")
 # Floor on how often the tick-driven engine loop runs a full pass (ms). The direct feed delivers every
 # tick unthrottled, and every tick wakes the loop; a pass costs ~0.5 ms, so at ~1000 ticks/s an

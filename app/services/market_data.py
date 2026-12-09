@@ -42,7 +42,7 @@ import websockets
 
 import app.config as cfg
 from app.models import Candle, TradingPhase
-from app.services.direct_feed import DirectFeedClient
+from app.services.direct_feed import DirectFeedClient, WebSocketFeedClient, safe_addr
 from app.state import get_state
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -147,10 +147,22 @@ class MarketDataService:
             )
 
     def _direct_addr(self):
-        """(host, port) when the direct feed is fully configured, else None."""
+        """When the direct feed is fully configured: a (host, port) tuple for the plain-TCP feed (same machine as the
+        feeder), or the URL string for a ws:// / wss:// feed (another machine, see WebSocketFeedClient). Else None."""
         addr, token = (cfg.DIRECT_FEED_ADDR or "").strip(), (cfg.DIRECT_FEED_TOKEN or "").strip()
         if not addr or not token:
             return None
+        if addr.lower().startswith(("ws://", "wss://")):
+            from urllib.parse import urlsplit
+            try:
+                u = urlsplit(addr)
+                port = u.port                     # raises ValueError for a bad / out-of-range port
+            except ValueError:
+                return None
+            # a fragment makes websockets raise InvalidURI (whose text repeats the whole URL) on every retry
+            if not u.hostname or u.fragment or any(ch.isspace() for ch in addr) or (port is not None and not 1 <= port <= 65535):
+                return None
+            return addr
         try:
             host, port_s = addr.rsplit(":", 1)
             host, port = host.strip(), int(port_s.strip())
@@ -196,7 +208,8 @@ class MarketDataService:
                 if started is not None and time.monotonic() - started > 30.0 and c.ticks_received == 0:
                     self._never_connected_warned = True
                     print("CRITICAL: direct-only live feed has not connected in 30 s - NO live data and no fallback "
-                          f"(check DIRECT_FEED_ADDR={cfg.DIRECT_FEED_ADDR!r}, DIRECT_FEED_TOKEN, and that the feed container publishes the port)")
+                          f"(check DIRECT_FEED_ADDR={safe_addr(cfg.DIRECT_FEED_ADDR)!r}, DIRECT_FEED_TOKEN, and that the feed container "
+                          f"publishes the port / the wss:// address is reachable and the token is one of its WEB_FEED_TOKENS)")
             if c is None or not c.connected:
                 self.state.ws_status = "Live feed disconnected"
             else:
@@ -231,10 +244,24 @@ class MarketDataService:
         parsed = self._direct_addr()
         if parsed is None or self._direct_task is not None:
             if parsed is None and cfg.DIRECT_FEED_ADDR:
-                print(f"Direct feed: DIRECT_FEED_ADDR {cfg.DIRECT_FEED_ADDR!r} is not host:port - direct feed disabled")
+                print(f"Direct feed: DIRECT_FEED_ADDR {safe_addr(cfg.DIRECT_FEED_ADDR)!r} is not host:port or a ws(s):// URL - direct feed disabled")
             return
-        host, port = parsed
-        self._direct_client = DirectFeedClient(host, port, cfg.DIRECT_FEED_TOKEN.strip(), self._on_direct_tick)
+        token = cfg.DIRECT_FEED_TOKEN.strip()
+        if isinstance(parsed, str):
+            # WebSocket mode (a ws:// or wss:// address): for a strategy app on another machine than the feeder.
+            from urllib.parse import urlsplit
+            if parsed.lower().startswith("ws://"):
+                if (urlsplit(parsed).hostname or "").lower() not in ("localhost", "127.0.0.1", "::1", "host.docker.internal"):
+                    print(f"WARNING: DIRECT_FEED_ADDR {safe_addr(parsed)!r} is ws:// (not wss://) to a non-local host: the token and "
+                          f"all live prices travel UNENCRYPTED. Use wss:// over any network you do not control.")
+            if urlsplit(parsed).path != "/live":
+                # The feeder serves ONLY /live (anything else: close 4404 from the Java server, HTTP 404 from its nginx).
+                print(f"WARNING: DIRECT_FEED_ADDR {safe_addr(parsed)!r} has no /live path - the feeder only serves "
+                      f"wss://<host>:<port>/live, so this will be refused (404) until the address ends in /live.")
+            self._direct_client = WebSocketFeedClient(parsed, token, self._on_direct_tick)
+        else:
+            host, port = parsed
+            self._direct_client = DirectFeedClient(host, port, token, self._on_direct_tick)
         self._direct_started_at = time.monotonic()
         self._never_connected_warned = False
         self._universe_symbols = {f["stock_symbol"] for f in all_filters}

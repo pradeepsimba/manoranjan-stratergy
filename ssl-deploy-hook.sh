@@ -21,3 +21,7 @@ cp "$LIVE_DIR/privkey.pem" "$SCRIPT_DIR/certs/privkey.pem"
 chmod 644 "$SCRIPT_DIR/certs/fullchain.pem" "$SCRIPT_DIR/certs/privkey.pem"
 
 docker exec "$NGINX_CONTAINER_NAME" nginx -s reload 2>/dev/null || docker restart "$NGINX_CONTAINER_NAME" 2>/dev/null || true
+
+# The live WebSocket feed's TLS front (ws_real_time_data/AngelOne_parallel_server, web-feed-nginx) mounts this same certs/
+# directory read-only; reload it too so it serves the renewed certificate.
+docker exec real-nginx nginx -s reload 2>/dev/null || true

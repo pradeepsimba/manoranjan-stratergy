@@ -84,7 +84,9 @@ case "$ACTION" in
         ;;
     deploy|--deploy|start|--start)
         echo "=== Deploying Docker services in background ==="
-        docker compose up -d --build
+        # A failed build/start must fail the script (exit status 1): the ssl.sh line below always succeeds, so without this a
+        # broken build was reported as success and dep.sh carried on while the app stayed down.
+        docker compose up -d --build || { echo "ERROR: docker compose up --build failed"; exit 1; }
         bash "$(dirname "$0")/ssl.sh" || echo "WARNING: ssl.sh (certificate renewal) failed - containers are already up; fix certbot/snap separately."
         ;;
     stop|--stop|down|--down)

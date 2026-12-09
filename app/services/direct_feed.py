@@ -167,3 +167,134 @@ class DirectFeedClient:
                 writer.close()
             except Exception:  # noqa: BLE001
                 pass
+
+
+def safe_addr(addr: str) -> str:
+    """DIRECT_FEED_ADDR for log lines: a ws(s):// URL is shown as scheme://host[:port]/path only, with any
+    user:password@ userinfo, query string and fragment removed (a URL may legitimately carry credentials and
+    must never reach the logs). Anything else (host:port) is returned unchanged."""
+    addr = (addr or "").strip()
+    if "://" not in addr:
+        return addr
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(addr)
+        host = u.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        return f"{u.scheme}://{host}{':' + str(u.port) if u.port else ''}{u.path}"
+    except ValueError:
+        return addr.split("://", 1)[0] + "://<invalid>"
+
+
+class WebSocketFeedClient(DirectFeedClient):
+    """Same job and the same public interface as DirectFeedClient, but over a WebSocket (ws:// or wss://), for a
+    strategy app running on ANOTHER machine from the feeder (added 2026-12-09).
+
+    The feeder serves this as wss://<host>:8084/live (ws_real_time_data's WebFeedServer behind its TLS nginx).
+    Protocol (one JSON object per frame): first frame {"auth": "<token>"} -> {"ok": "authenticated"}; then
+    {"subscribe": [...], "intervals": [...]} (replaces the subscription); the server then sends a snapshot line
+    (flagged "snapshot": true) per symbol and live candle lines identical to the TCP feed, {"hb": ms} after 1 s
+    idle, and control/error frames ({"subscribed": n}, {"error": ...}) which are not ticks.
+
+    The token here is one of the feeder's WEB_FEED_TOKENS (NOT its DIRECT_FEED_TOKEN). On the SAME machine prefer
+    the plain TCP client: no TLS, no nginx hop.
+
+    Unlike the TCP client, `connected` only becomes True once the server has answered {"ok": "authenticated"}, so
+    a rejected token is visible as "disconnected" instead of looking connected.
+    """
+
+    def __init__(self, url: str, token: str, on_tick: Callable[[dict], None],
+                 intervals: Iterable[str] = ("1m", "5m"), ssl_context=None):
+        super().__init__("", 0, token, on_tick, intervals)
+        self._url = url
+        self._shown = safe_addr(url)     # what the log lines print: never the userinfo / query of the URL
+        self._ssl = ssl_context
+        self._pending_sends: set = set()
+
+    def _send(self, msg: dict) -> None:
+        # set_symbols() calls this synchronously while connected; schedule the frame on the loop.
+        ws = self._writer
+        assert ws is not None
+        task = asyncio.ensure_future(ws.send(json.dumps(msg, separators=(",", ":"))))
+        self._pending_sends.add(task)
+
+        def _done(t: "asyncio.Future") -> None:
+            self._pending_sends.discard(t)
+            # A send that races a closing connection raises ConnectionClosed; the read loop already notices the
+            # drop and reconnects (re-sending the subscription), so just mark the exception as retrieved instead
+            # of letting asyncio log "Task exception was never retrieved".
+            if not t.cancelled():
+                t.exception()
+        task.add_done_callback(_done)
+
+    async def _session(self) -> None:
+        import websockets   # imported lazily: only needed in this mode
+
+        # close_timeout: leaving the `async with` (a link judged dead after _READ_TIMEOUT_S, or the EOD cancel) waits
+        # for the peer's close frame; the 10 s default made a half-open link cost ~19 s per reconnect and the EOD stop 10 s.
+        kwargs = dict(open_timeout=5, max_size=8 * 1024 * 1024, compression=None,
+                      ping_interval=20, ping_timeout=20, close_timeout=2)
+        if self._ssl is not None:
+            kwargs["ssl"] = self._ssl
+        async with websockets.connect(self._url, **kwargs) as ws:
+            self._last_msg = time.monotonic()
+            await ws.send(json.dumps({"auth": self._token}, separators=(",", ":")))
+            try:
+                first = json.loads(await asyncio.wait_for(ws.recv(), timeout=5.0))
+            except asyncio.TimeoutError:
+                print(f"Web feed: no answer to auth from {self._shown} within 5 s")
+                return
+            except ValueError:
+                first = None
+            if not (isinstance(first, dict) and first.get("ok") == "authenticated"):
+                print(f"Web feed: server did not accept the token ({repr(first)[:200]}) - check DIRECT_FEED_TOKEN "
+                      f"(for a ws(s):// address it must be one of the feeder's WEB_FEED_TOKENS)")
+                return
+            # connected and _writer are set together with no await in between, so a set_symbols() landing during
+            # the next send schedules its own update instead of being lost; subscribe frames REPLACE each other.
+            self._writer = ws
+            self.connected = True
+            self._last_msg = time.monotonic()
+            await ws.send(json.dumps(self._subscribe_msg(), separators=(",", ":")))
+            print(f"Web feed: connected to {self._shown} ({len(self._symbols)} symbols, intervals {self._intervals})")
+            batch = 0
+            try:
+                while True:
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), timeout=_READ_TIMEOUT_S)
+                    except asyncio.TimeoutError:
+                        print(f"Web feed: nothing received for {_READ_TIMEOUT_S:.0f}s - treating the link as dead")
+                        return
+                    except websockets.ConnectionClosed as e:
+                        print(f"Web feed: connection closed ({e.rcvd.code if e.rcvd else '?'} "
+                              f"{e.rcvd.reason if e.rcvd else ''})")
+                        return
+                    self._last_msg = time.monotonic()
+                    try:
+                        msg = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(msg, dict) or "hb" in msg or "ok" in msg or "subscribed" in msg:
+                        continue
+                    if "error" in msg:
+                        print(f"Web feed: server error frame: {str(msg)[:200]}")
+                        continue
+                    self.ticks_received += 1
+                    if not msg.get("snapshot"):
+                        self._last_tick = time.monotonic()
+                        sym = msg.get("stock_symbol")
+                        if sym:
+                            self._last_tick_by_symbol[sym] = self._last_tick
+                    try:
+                        self._on_tick(msg)
+                    except Exception as e:  # noqa: BLE001 - one bad tick must not drop the connection
+                        print(f"Web feed: tick handler error: {e!r}")
+                    batch += 1
+                    if batch >= _YIELD_EVERY:
+                        batch = 0
+                        await asyncio.sleep(0)
+            finally:
+                self.connected = False
+                self._writer = None
+
