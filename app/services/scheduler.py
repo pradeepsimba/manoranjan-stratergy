@@ -535,7 +535,8 @@ class SchedulerService:
                 try:
                     await stage()
                 except Exception as e:
-                    print(f"Tick loop error in {stage.__name__}: {e}")
+                    # throttled (audited 2026-12-10): a persistent failure repeats on EVERY pass (up to ~200/s)
+                    log_throttled(f"tick-stage-err-{stage.__name__}", f"Tick loop error in {stage.__name__}: {e}")
 
             # Informational stages get their own try/except and always run: previously they sat
             # at the end of the trading stages' single try, so one stage raising (e.g. on a bad
@@ -545,7 +546,7 @@ class SchedulerService:
                 try:
                     await stage()
                 except Exception as e:
-                    print(f"Tick loop error in {stage.__name__}: {e}")
+                    log_throttled(f"tick-stage-err-{stage.__name__}", f"Tick loop error in {stage.__name__}: {e}")
 
             # Pace the loop: a pass per tick is cheap (~0.5 ms) but ticks can now arrive at hundreds
             # per second (direct feed), so enforce a minimum spacing between passes. Ticks arriving
@@ -591,7 +592,7 @@ class SchedulerService:
             if closed:
                 await self._persist_closed_exit(closed, "BN")
         except Exception as e:
-            print(f"Tick exit error: {e}")
+            log_throttled("bn-tick-exit-err", f"Tick exit error: {e}")   # throttled: repeats every pass while it persists
 
     async def _tick_entries(self) -> None:
         st = get_state()
@@ -801,7 +802,7 @@ class SchedulerService:
             if closed:
                 await self._persist_closed_exit(closed, "NF")
         except Exception as e:
-            print(f"NF tick exit error: {e}")
+            log_throttled("nf-tick-exit-err", f"NF tick exit error: {e}")   # throttled: repeats every pass while it persists
 
     async def _tick_entries_nf(self) -> None:
         st = get_state()

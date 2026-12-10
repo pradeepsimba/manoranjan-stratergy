@@ -370,6 +370,9 @@ def _coerce(spec: Dict[str, Any], raw: Any) -> Any:
         return int(h), int(m)
 
     # int / float
+    if isinstance(raw, bool):
+        # float(True) == 1.0 would silently turn a JSON `true` into the number 1 (e.g. a 1 s cooldown). Audited 2026-12-10.
+        raise ValueError(f"{key}: expected a number, not true/false")
     try:
         val = float(raw)
     except (TypeError, ValueError):

@@ -25,3 +25,14 @@ docker exec "$NGINX_CONTAINER_NAME" nginx -s reload 2>/dev/null || docker restar
 # The live WebSocket feed's TLS front (ws_real_time_data/AngelOne_parallel_server, web-feed-nginx) mounts this same certs/
 # directory read-only; reload it too so it serves the renewed certificate.
 docker exec real-nginx nginx -s reload 2>/dev/null || true
+
+# AUDITED 2026-12-10: kotak-neo-order-tool serves the SAME algo.vaangamart.com lineage from its own certs/ copy, but
+# certbot stores only ONE renew_hook per lineage (this script), so kotak's copy went stale at every automatic renewal
+# (its cert would have expired ~2027-02-17). Keep it in sync when that project has been deployed (certs/ exists).
+# Best effort only: this must never make the renewal hook fail, and the kotak nginx is only reloaded (never restarted).
+KOTAK_CERTS="$SCRIPT_DIR/../kotak-neo-order-tool/certs"
+if [ -d "$KOTAK_CERTS" ]; then
+  cp "$LIVE_DIR/fullchain.pem" "$KOTAK_CERTS/fullchain.pem" && cp "$LIVE_DIR/privkey.pem" "$KOTAK_CERTS/privkey.pem" \
+    && chmod 644 "$KOTAK_CERTS/fullchain.pem" "$KOTAK_CERTS/privkey.pem" \
+    && { docker exec kotak-neo-nginx nginx -s reload 2>/dev/null || true; } || true
+fi

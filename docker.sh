@@ -2,6 +2,10 @@
 
 # docker.sh - Manage building, deploying, and monitoring Docker Compose services.
 
+# AUDITED 2026-12-10: every `docker compose` call below needs this directory (compose file + .env); without the cd,
+# running `bash /path/to/docker.sh --deploy` from elsewhere failed with "no configuration file provided".
+cd "$(dirname "$(readlink -f "$0")")" || exit 1
+
 ACTION=$1
 
 if [ -z "$ACTION" ]; then
@@ -46,10 +50,21 @@ compose_down() {
     fi
 
     # 3) Restart the Docker daemon (reloads its AppArmor integration).
-    echo "    → sudo systemctl restart docker"
-    if sudo systemctl restart docker >/dev/null 2>&1; then
-        for _ in $(seq 1 15); do docker info >/dev/null 2>&1 && break; sleep 1; done
-        docker compose "${args[@]}" && { echo "✅ Recovered after restarting Docker."; return 0; }
+    #    AUDITED 2026-12-10: live-restore is OFF on this host, so restarting the daemon stops EVERY container on the
+    #    machine (algo_db Postgres, the live feeder, the backend...), not just this project. Only do it when nothing
+    #    outside this project is running, or when explicitly forced with ALLOW_DOCKER_RESTART=1.
+    local running_all running_mine
+    running_all=$(docker ps -q 2>/dev/null | wc -l)
+    running_mine=$(docker compose ps -q 2>/dev/null | wc -l)
+    if [ $((running_all - running_mine)) -gt 0 ] && [ "${ALLOW_DOCKER_RESTART:-0}" != "1" ]; then
+        echo "    (skipping 'systemctl restart docker': $((running_all - running_mine)) container(s) of other projects are running."
+        echo "     Re-run with ALLOW_DOCKER_RESTART=1 outside market hours if you really want that.)"
+    else
+        echo "    → sudo systemctl restart docker"
+        if sudo systemctl restart docker >/dev/null 2>&1; then
+            for _ in $(seq 1 15); do docker info >/dev/null 2>&1 && break; sleep 1; done
+            docker compose "${args[@]}" && { echo "✅ Recovered after restarting Docker."; return 0; }
+        fi
     fi
 
     # 4) Last resort: the container is still unstoppable via Docker (e.g.

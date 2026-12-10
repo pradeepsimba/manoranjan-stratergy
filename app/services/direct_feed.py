@@ -68,6 +68,15 @@ class DirectFeedClient:
         while the feed's broker stream is dead, so only ticks prove prices are actually arriving."""
         return self.connected and self._last_tick > 0 and (time.monotonic() - self._last_tick) < max_age_s
 
+    def _reset_liveness(self) -> None:
+        """Forget which symbols ticked before this (re)connect (audited 2026-12-10). The per-symbol timestamps used
+        to survive a reconnect, so right after a dropped link (judged dead only after _READ_TIMEOUT_S) the feed-health
+        gate saw `connected` plus index timestamps from BEFORE the outage (< LIVE_FEED_MAX_SILENCE_S old) and reported
+        a healthy feed for up to ~15 s without a single tick on the new link. Now the gate needs live (non-snapshot)
+        index lines on the new connection, exactly as at the first connect. `ticks_received` is kept (diagnostics)."""
+        self._last_tick = 0.0
+        self._last_tick_by_symbol.clear()
+
     def set_symbols(self, symbols: Iterable[str]) -> None:
         """Replace the subscription. Takes effect on the open connection immediately (no reconnect),
         and is re-sent automatically after any reconnect."""
@@ -96,6 +105,11 @@ class DirectFeedClient:
                 raise
             except Exception as e:  # noqa: BLE001
                 print(f"Direct feed: connection error: {e!r}")
+                # Same rule on the error path (audited 2026-12-10): a long, healthy session that ends in a reset
+                # (ConnectionResetError from readline) used to keep the grown backoff, so the next reconnect
+                # after a feeder restart waited up to 10 s instead of 1 s.
+                if time.monotonic() - started >= 10.0:
+                    backoff = _INITIAL_BACKOFF_S
             finally:
                 self.connected = False
                 self._writer = None
@@ -118,6 +132,7 @@ class DirectFeedClient:
             # Mark connected BEFORE sending: a set_symbols() call that lands while the first message is
             # still draining then sends its own update, instead of seeing connected=False and being
             # silently lost until the next reconnect.
+            self._reset_liveness()
             self.connected = True
             self._last_msg = time.monotonic()
             # Auth in a line of its own, subscription in the next: the server caps the pre-auth line at
@@ -254,6 +269,7 @@ class WebSocketFeedClient(DirectFeedClient):
             # connected and _writer are set together with no await in between, so a set_symbols() landing during
             # the next send schedules its own update instead of being lost; subscribe frames REPLACE each other.
             self._writer = ws
+            self._reset_liveness()
             self.connected = True
             self._last_msg = time.monotonic()
             await ws.send(json.dumps(self._subscribe_msg(), separators=(",", ":")))
