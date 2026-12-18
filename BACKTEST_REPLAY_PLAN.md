@@ -155,7 +155,7 @@ Fees use the same cost model as `/api/pnl-report` (`_trade_costs`), so replay an
 
 - Its own compose service with `restart: unless-stopped` (starts by itself after the machine boots at 09:00) and `cpus: "4"`; every worker
   process niced to the lowest priority.
-- On start: find the oldest recorded day that is COMPLETE (`day_complete()`: the recorder wrote `session_end`) and not fully swept, and work
+- On start: find the oldest recorded day that is COMPLETE (`feedlog.day_status()` is True: one segment, first connect by 09:20 IST, ends with `session_end`, no dropped lines, enough lines, little disconnected time) and not fully swept, and work
   through its list of combinations. The weekdays-only machine means "yesterday" is simply the last trading day with a recording.
 - Each finished (day, combination) is upserted to `sweep_day` immediately, so a power-off at 16:00 loses only the runs in progress; the next
   morning it resumes at the first missing (day, combination), then moves to the next recorded day. Nothing recorded = it idles.

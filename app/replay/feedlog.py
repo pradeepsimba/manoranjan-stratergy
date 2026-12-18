@@ -7,8 +7,9 @@ One gzip file per IST date, `feed-YYYY-MM-DD.jsonl.gz`, one JSON object per line
 `r` is when THIS process received the line (the clock a replay must follow); the line's own `ts` is the feeder's stamp.
 
 Design rules (this must never disturb anything else on the machine):
-  - record()/event() NEVER block and NEVER raise: they only put on a bounded queue. If the queue is full the item is dropped and
-    counted (a gap in a recording is acceptable, stalling the reader is not).
+  - record()/event() NEVER block and NEVER raise. Feed lines go on a bounded queue (a full queue drops and counts: a gap in a
+    recording is acceptable, stalling the reader is not). Markers go on their own queue that is not dropped for a full tick
+    queue or a low-disk pause, and every new segment starts with the latest universe/expiries/settings (`header_provider`).
   - A background thread does the gzip work. The file is sync-flushed every few seconds, so after a crash everything up to the last
     flush is readable; `iter_records` tolerates a truncated last gzip member.
   - Every (re)start opens a NEW segment file for the day (see feed_path); nothing is ever appended to an old file.
@@ -17,6 +18,7 @@ Design rules (this must never disturb anything else on the machine):
 """
 from __future__ import annotations
 
+import collections
 import gzip
 import json
 import os
@@ -64,7 +66,10 @@ class FeedLogWriter:
         self.directory = directory
         self.min_free = int(min_free_gb * (1024 ** 3))
         self._resume_free = self.min_free + 1024 ** 3
-        self._q: "queue.Queue" = queue.Queue(maxsize=queue_max)
+        self._q: "queue.Queue" = queue.Queue(maxsize=queue_max)          # feed lines: bounded, droppable
+        # Markers (connected, settings, expiries, session_end, ...) are tiny and a replay depends on them, so they get
+        # their own queue that is never dropped for a full tick queue or a low-disk pause (maxlen only as a runaway guard).
+        self._markers: "collections.deque" = collections.deque(maxlen=20_000)
         self._flush_s = flush_s
         self._now = now_fn
         self._free = free_bytes_fn or (lambda: shutil.disk_usage(self.directory).free)
@@ -75,6 +80,9 @@ class FeedLogWriter:
         self._f = None
         self._day: Optional[str] = None
         self._paused = False
+        # Called by the writer thread right after a new segment file is opened; returns [(name, extra_dict), ...] that are
+        # written first (the latest universe / expiries / settings), so every segment is self-describing.
+        self.header_provider: Optional[Callable[[], list]] = None
         # counters (read from other threads: plain ints, only for logging)
         self.written = 0
         self.markers = 0
@@ -87,34 +95,44 @@ class FeedLogWriter:
     def record(self, msg: dict) -> None:
         try:
             self._q.put_nowait((int(self._now() * 1000), msg, None))
-        except queue.Full:
-            self.dropped_queue += 1
-        except Exception:  # noqa: BLE001 - recording must never disturb the caller
+        except Exception:  # noqa: BLE001 - queue.Full or anything else: recording must never disturb the caller
             self.dropped_queue += 1
 
     def event(self, name: str, **extra) -> None:
         try:
-            self._q.put_nowait((int(self._now() * 1000), None, (name, extra)))
+            self._markers.append((int(self._now() * 1000), None, (name, extra)))
         except Exception:  # noqa: BLE001
             self.dropped_queue += 1
 
     # ---- lifecycle ----
 
     def start(self) -> None:
-        os.makedirs(self.directory, exist_ok=True)
+        # Fail loudly NOW if the directory cannot be written (wrong owner on the bind mount): otherwise the process would
+        # run all day logging one error per line and recording nothing.
+        probe = os.path.join(self.directory, f".write-test-{os.getpid()}")
+        try:
+            os.makedirs(self.directory, exist_ok=True)
+            with open(probe, "wb") as f:
+                f.write(b"x")
+            os.remove(probe)
+        except OSError as e:
+            raise SystemExit(f"feed recorder: directory {self.directory} is not writable ({e})")
         self._thread = threading.Thread(target=self._run, name="feedlog-writer", daemon=True)
         self._thread.start()
 
-    def stop(self, timeout: float = 10.0) -> None:
+    def stop(self, timeout: float = 15.0) -> None:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout)
+            if self._thread.is_alive():
+                self._log("feed recorder: writer thread did not finish in time - leaving the file for it to close")
+                return           # closing the file here would race the writer thread
         self._close_file()
 
     def stats(self) -> dict:
         return {"written": self.written, "markers": self.markers, "dropped_queue": self.dropped_queue,
-                "dropped_disk": self.dropped_disk, "queued": self._q.qsize(), "paused_disk_low": self._paused,
-                "day": self._day}
+                "dropped_disk": self.dropped_disk, "queued": self._q.qsize() + len(self._markers),
+                "paused_disk_low": self._paused, "day": self._day}
 
     # ---- writer thread ----
 
@@ -126,13 +144,24 @@ class FeedLogWriter:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _open_for(self, day: str) -> None:
+    def _open_for(self, day: str, r_ms: int) -> None:
         self._close_file()
         part = 1
-        while os.path.exists(feed_path(self.directory, day, part)):
-            part += 1
-        self._f = gzip.open(feed_path(self.directory, day, part), "wb", compresslevel=self._level)
+        while True:
+            try:
+                # "xb": never open an existing segment (a second recorder process, or a leftover file), try the next part
+                self._f = gzip.open(feed_path(self.directory, day, part), "xb", compresslevel=self._level)
+                break
+            except FileExistsError:
+                part += 1
         self._day = day
+        if self.header_provider is not None:
+            try:
+                hdr = self.header_provider() or []
+            except Exception:  # noqa: BLE001
+                hdr = []
+            for name, extra in hdr:        # stamped with the triggering item's time so the file stays in `r` order
+                self._write_obj({"r": r_ms, "ev": name, "hdr": True, **extra})
 
     def _check_disk(self) -> None:
         try:
@@ -143,13 +172,20 @@ class FeedLogWriter:
             self._paused = True
             self._log(f"feed recorder: free disk {free / 1024 ** 3:.1f} GB < {self.min_free / 1024 ** 3:.1f} GB - "
                       f"recording PAUSED until it recovers")
+            self.event("recording_paused_disk_low")
         elif self._paused and free >= self._resume_free:
             self._paused = False
             self._log("feed recorder: disk space recovered - recording resumed")
+            self.event("recording_resumed")
 
     def roll(self) -> None:
         """Close the current day file once everything queued before this call is written (end of session)."""
         self.event("__roll__")
+
+    def _write_obj(self, obj: dict) -> None:
+        line = (json.dumps(obj, separators=(",", ":"), default=str) + "\n").encode("utf-8")
+        self.bytes_in += len(line)
+        self._f.write(line)
 
     def _write(self, r_ms: int, msg: Optional[dict], ev) -> None:
         if ev is not None and ev[0] == "__roll__":
@@ -158,50 +194,61 @@ class FeedLogWriter:
             return
         day = datetime.fromtimestamp(r_ms / 1000, IST).strftime("%Y-%m-%d")
         if day != self._day or self._f is None:
-            self._open_for(day)
+            self._open_for(day, r_ms)
         if msg is not None:
-            obj = {"r": r_ms, "m": msg}
             self.written += 1
+            self._write_obj({"r": r_ms, "m": msg})
         else:
             name, extra = ev
-            obj = {"r": r_ms, "ev": name}
-            obj.update(extra)
             self.markers += 1
-        line = (json.dumps(obj, separators=(",", ":"), default=str) + "\n").encode("utf-8")
-        self.bytes_in += len(line)
-        self._f.write(line)
+            self._write_obj({"r": r_ms, "ev": name, **extra})
+
+    def _fail(self, what: str, e: Exception) -> None:
+        """A write/flush error (disk full, I/O error): the gzip stream may now hold a partial block, so nothing more may be
+        appended to it - close it and let the next item open a fresh segment."""
+        self._log(f"feed recorder: {what} failed ({e!r}) - starting a new segment")
+        self._close_file()
+        self._day = None
+        time.sleep(0.5)
 
     def _run(self) -> None:
         last_flush = last_disk = time.monotonic()
         self._check_disk()
+        pending = None                     # a feed line taken off the queue but not yet written
         while True:
-            try:
-                item = self._q.get(timeout=0.5)
-            except queue.Empty:
-                item = None
+            if pending is None:
+                try:
+                    pending = self._q.get(timeout=0.0 if self._markers else 0.2)
+                except queue.Empty:
+                    pending = None
+            # write in receive-time order: whichever of the next marker / next feed line is older goes first
+            marker = self._markers[0] if self._markers else None
+            item, is_marker = None, False
+            if marker is not None and (pending is None or marker[0] <= pending[0]):
+                item, is_marker = self._markers.popleft(), True
+            elif pending is not None:
+                item, pending = pending, None
             if item is not None:
                 try:
-                    if self._paused:
-                        self.dropped_disk += 1
+                    if self._paused and not is_marker:
+                        self.dropped_disk += 1             # markers are tiny and still written while paused
                     else:
                         self._write(*item)
-                except Exception as e:  # noqa: BLE001 - e.g. disk full / permission: count it, keep the thread alive
-                    self.dropped_disk += 1
-                    self._log(f"feed recorder: write failed ({e!r})")
-                    self._close_file()
-                    self._day = None
-                    time.sleep(0.5)
+                except Exception as e:  # noqa: BLE001
+                    if not is_marker:
+                        self.dropped_disk += 1
+                    self._fail("write", e)
             now = time.monotonic()
             if now - last_flush >= self._flush_s and self._f is not None:
                 try:
                     self._f.flush()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as e:  # noqa: BLE001
+                    self._fail("flush", e)
                 last_flush = now
             if now - last_disk >= 30.0:
                 self._check_disk()
                 last_disk = now
-            if self._stop.is_set() and self._q.empty():
+            if self._stop.is_set() and pending is None and self._q.empty() and not self._markers:
                 return
 
 
@@ -235,16 +282,78 @@ def list_days(directory: str) -> list:
     return sorted(days)
 
 
-def day_complete(directory: str, day: str) -> bool:
-    """True if the day's last segment ends with the recorder's own `session_end` marker (a clean end of session).
-    A crash or a restart without a clean end leaves no marker, and replays should not treat such a day as full."""
+def day_status(directory: str, day: str, min_lines: int = 100_000, latest_start: str = "09:20",
+               max_disconnected_s: float = 300.0):
+    """(ok, reason): is this day a FULL, clean recording a replay may be trusted on? All of these must hold:
+      - exactly one segment (a restart in the middle of the day leaves a hole nothing marks);
+      - the first `connected` marker is at or before `latest_start` IST (the recorder was up from the open);
+      - the last record is the recorder's own `session_end` (a crash or an unfinished day has none);
+      - session_end reports no dropped lines (full queue / low-disk pause);
+      - at least `min_lines` feed lines (a day with the feeder or backend down holds only markers);
+      - total time disconnected from the feeder is at most `max_disconnected_s`.
+    Only marker lines are parsed (feed lines are just counted), so this is cheap even for a ~500 MB day."""
     files = day_files(directory, day)
     if not files:
-        return False
-    last = None
-    for rec in iter_records(files[-1]):
-        last = rec
-    return bool(last) and last.get("ev") == "session_end"
+        return False, "no recording"
+    if len(files) != 1:
+        return False, f"{len(files)} segments (the recorder restarted during the day)"
+    ticks = 0
+    last_ev = None
+    first_connect = None
+    down_since = None
+    down_total = 0.0
+    session_end = None
+    try:
+        with gzip.open(files[0], "rb") as f:
+            try:
+                for line in f:
+                    if b',"ev":' not in line[:40]:
+                        if line.strip():
+                            ticks += 1
+                            last_ev = None
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    ev, r = rec.get("ev"), rec.get("r", 0)
+                    last_ev = ev
+                    if rec.get("hdr"):
+                        continue
+                    if ev == "connected":
+                        if first_connect is None:
+                            first_connect = r
+                        if down_since is not None:
+                            down_total += (r - down_since) / 1000.0
+                            down_since = None
+                    elif ev == "disconnected" and down_since is None:
+                        down_since = r
+                    elif ev == "session_end":
+                        session_end = rec
+                        if down_since is not None:
+                            down_total += (r - down_since) / 1000.0
+                            down_since = None
+            except (EOFError, zlib.error, gzip.BadGzipFile, OSError):
+                return False, "file is cut short (crash)"
+    except OSError as e:
+        return False, f"unreadable ({e})"
+    if session_end is None or last_ev != "session_end":
+        return False, "no clean end of session (no session_end as the last record)"
+    limit = datetime.strptime(f"{day} {latest_start}", "%Y-%m-%d %H:%M").replace(tzinfo=IST).timestamp() * 1000
+    if first_connect is None or first_connect > limit:
+        return False, f"recording started late (first connect after {latest_start} IST)"
+    st = session_end.get("stats") or {}
+    if st.get("dropped_queue", 0) or st.get("dropped_disk", 0):
+        return False, f"lines were dropped (queue {st.get('dropped_queue')}, disk {st.get('dropped_disk')})"
+    if ticks < min_lines:
+        return False, f"only {ticks} feed lines (feeder or backend was down?)"
+    if down_total > max_disconnected_s:
+        return False, f"feeder disconnected for {down_total:.0f} s in total"
+    return True, "ok"
+
+
+def day_complete(directory: str, day: str, **kw) -> bool:
+    return day_status(directory, day, **kw)[0]
 
 
 def prune(directory: str, keep_days: int, today: str, log: Callable[[str], None] = print) -> int:

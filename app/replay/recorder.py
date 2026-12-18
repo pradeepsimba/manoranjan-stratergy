@@ -107,6 +107,28 @@ class Recorder:
         self._warned: dict = {}
         self._marked_connected = False      # last connection state written as a marker
         self._last_expiries: Optional[dict] = None
+        self._settings_payload: Optional[dict] = None   # latest {"rows":..., "effective":...} (for segment headers)
+        self._unfinished = False                         # a session has run and not yet been closed with session_end
+        self.writer.header_provider = self._header
+
+    def _header(self) -> list:
+        """Written at the top of every new segment file, so a segment is self-describing even if the marker that first
+        announced these was in an earlier segment (or was lost)."""
+        out = []
+        if self.symbols:
+            out.append(("universe", {"n": len(self.symbols), "symbols": list(self.symbols)}))
+        if self._last_expiries:
+            out.append(("expiries", {"data": self._last_expiries}))
+        if self._settings_payload:
+            out.append(("settings", dict(self._settings_payload)))
+        return out
+
+    def _end_session(self) -> None:
+        """A clean end of the day's recording: the marker lets a replay tell a full day from a crashed one."""
+        self.writer.event("session_end", stats=self.writer.stats())
+        self.writer.roll()
+        self._unfinished = False
+        log("market window closed - idle")
 
     def _warn(self, key: str, msg: str, every: float = 60.0) -> None:
         now = time.monotonic()
@@ -196,8 +218,9 @@ class Recorder:
                 data = await self.read_settings()
                 blob = json.dumps(data, sort_keys=True, default=str)
                 if blob != self._last_settings:
-                    self.writer.event("settings", first=self._last_settings is None, rows=data,
-                                      effective=effective_settings(data))
+                    payload = {"rows": data, "effective": effective_settings(data)}
+                    self.writer.event("settings", first=self._last_settings is None, **payload)
+                    self._settings_payload = payload
                     self._last_settings = blob
             except Exception as e:  # noqa: BLE001
                 self._warn("set", f"settings snapshot failed ({type(e).__name__})")
@@ -247,10 +270,13 @@ class Recorder:
                 self._marked_connected = False
 
     async def run(self) -> None:
-        self.writer.start()
+        self.writer.start()          # exits the process at once if the directory is not writable
         log(f"feed recorder started: feed {safe_addr(self.addr)}, intervals {self.intervals}, dir {self.writer.directory}")
+        task: Optional[asyncio.Task] = None
         try:
             while True:
+                if not in_run_window() and self._unfinished:
+                    self._end_session()          # e.g. a session crashed just before the close and the window ended meanwhile
                 if in_run_window():
                     log("market window open - recording")
                     try:
@@ -259,27 +285,37 @@ class Recorder:
                             log(f"pruned {n} old feed file(s) (keeping {self.keep_days} days)")
                     except Exception as e:  # noqa: BLE001
                         log(f"prune failed ({type(e).__name__})")
+                    if not self._unfinished:
+                        # only inside a session: a marker written after hours would open a stray extra segment and make a
+                        # complete day look like it had a restart
+                        self.writer.event("recorder_start", pid=os.getpid())
+                    self._unfinished = True
                     task = asyncio.create_task(self.session())
                     while in_run_window() and not task.done():
                         await asyncio.sleep(5)
                     crashed = task.done()
                     task.cancel()
                     res = await asyncio.gather(task, return_exceptions=True)
+                    task = None
                     if crashed:
                         log(f"recording session ended unexpectedly ({res[0]!r}) - restarting in 20 s")
-                    elif not in_run_window():
-                        # a clean end of session: the marker lets a replay tell a full day from a crashed one
-                        self.writer.event("session_end", stats=self.writer.stats())
-                        self.writer.roll()
-                        log("market window closed - idle")
                     # fresh client state for the next session; the writer is reused
                     self.client = make_client(self.addr, self.token, self.writer.record, self.intervals)
                     self.symbols = []
                     self._last_settings = None
                     self._last_expiries = None
+                    self._settings_payload = None
                     self._marked_connected = False
+                    if not in_run_window():
+                        self._end_session()
                 await asyncio.sleep(20)
         finally:
+            # stop the session (its `disconnected` marker must be queued) BEFORE the writer drains and closes
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if self._unfinished:
+                self.writer.event("recorder_stop")        # stopped in the middle of a session = an incomplete day
             self.writer.stop()
 
 
