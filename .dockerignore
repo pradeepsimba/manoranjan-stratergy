@@ -33,3 +33,6 @@ docker-compose.yml
 *.log
 *.db
 *.sqlite3
+
+# ── Recorded live feed for the replay (large, local only) ──
+data/

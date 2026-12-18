@@ -46,6 +46,39 @@ services:
       # own port below).
       - "8080"
 
+  # Feed recorder (2026-12-18, Phase 0 of BACKTEST_REPLAY_PLAN.md): saves the exact live feed (every symbol the backend
+  # tracks, 1m+5m lines, with receive times) to ./data/feed, one gzip file per day, for the nightly tick replay.
+  # Same image as `app`, separate container and its own feeder connection: the trading app is not touched. It records only
+  # 09:00-15:40 IST on weekdays and pauses itself when free disk drops below FEED_RECORD_MIN_FREE_GB.
+  # Start/refresh ONLY this service:  docker compose up -d --build feed-recorder   (does not restart `app`).
+  feed-recorder:
+    build: .
+    image: mano-feed-recorder
+    container_name: ${RECORDER_CONTAINER_NAME:-mano-feed-recorder}
+    restart: unless-stopped
+    logging: *default-logging
+    # Runs as the host user so the bind-mounted ./data/feed is writable and its files belong to a normal user.
+    user: "${RECORDER_UID:-1000}:${RECORDER_GID:-1000}"
+    command: ["python", "-m", "app.replay.recorder"]
+    # The Dockerfile's HEALTHCHECK curls the web app's /healthz, which this container does not serve.
+    healthcheck:
+      disable: true
+    environment:
+      TZ: Asia/Kolkata
+      PYTHONPATH: /app
+      # The recorder's own feed address/token default to the app's. On the feeder's own machine keep plain TCP
+      # (host:port): the wss:// feed allows only 200 symbols per client and the recorder subscribes to ~270.
+      DIRECT_FEED_ADDR: ${FEED_RECORD_ADDR:-${DIRECT_FEED_ADDR:-}}
+      DIRECT_FEED_TOKEN: ${FEED_RECORD_TOKEN:-${DIRECT_FEED_TOKEN:-}}
+      POSTGRES_DSN: ${POSTGRES_DSN:-}
+      FEED_RECORD_KEEP_DAYS: ${FEED_RECORD_KEEP_DAYS:-30}
+      FEED_RECORD_DIR: /data/feed
+      FEED_RECORD_MIN_FREE_GB: ${FEED_RECORD_MIN_FREE_GB:-10}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data/feed:/data/feed
+
   # TLS-terminating reverse proxy in front of the SAME app container above —
   # not a second copy of it (the scheduler/WebSocket feed/AppState are an
   # in-process singleton; a second `uvicorn main:app` would duplicate the
