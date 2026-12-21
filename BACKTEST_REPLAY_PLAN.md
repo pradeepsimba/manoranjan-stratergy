@@ -198,6 +198,37 @@ replay cannot reproduce live behaviour within a stated tolerance, do not use its
 | 4 | Resumable sweep service | Runs while the machine is on (09:00-16:00 weekdays), 4 cores, lowest priority, restarts itself, resumes where it stopped. |
 | 5 | Weekly report query or page | Ranks combinations with the rules in section 11. |
 
+## 12b. Phase 1 design notes and traps (added 2026-12-18; each one gives a plausible but WRONG result if missed)
+
+Approach: do not re-implement the strategy. Run the real code: `SchedulerService`'s four stage methods (`_tick_exits`, `_tick_exits_nf`,
+`_tick_entries`, `_tick_entries_nf`) plus `MarketDataService._on_direct_tick`/`_process_tick`, in a worker process with a simulated clock,
+a fake DB and a fake dashboard manager. One setting combination per process (the `AppState` singleton and `cfg` overrides are global).
+Never call `start()`, `_run_eod()` or `_tick_alerts()`; send worker stdout to /dev/null (per-pass prints would dominate the run time).
+
+1. **Clock.** Patch `scheduler._now` and the `time` module that `market_data` and `option_prices` use. `option_prices.py:38`
+   (`time.time() - ts > max_age_s`) is the real-price age check: left unpatched every option price looks months old and every signal is
+   dropped as "No recent live broker price" (zero trades, no error). Also check `option_expiries.py` and `historical_data.py` for wall-clock use.
+   Seed `option_expiries._CACHE` for the replayed day from the recording's `expiries` marker (a past-dated lookup otherwise falls back to the
+   local rule, which only knows 2026 holidays).
+2. **Do not call `_run_active_phase`** (it waits on the real clock). Drive it: apply every line with `r <= t` through `_on_direct_tick`; run
+   one pass in live order (BN exit, NF exit, BN entry, NF entry, `_tick_atm_watch`); schedule the next pass at the later of `t + TICK_MIN_PASS_MS`
+   and the next line's `r`; if no line arrives within `TICK_EVAL_INTERVAL_MS`, run a timer pass anyway (12 s time-stop, fill max-wait); compute
+   the phase from simulated time; at 15:30 only force-close open trades.
+3. **Feed-health gate.** Without `DIRECT_FEED_ADDR` in the worker, `_is_direct_only()` is False and `live_feed_ok()` is always True (the 15 s
+   index-silence block never fires). Set a dummy address and install a fake `_direct_client` whose `connected` follows the recorded
+   `connected`/`disconnected` markers and whose `symbols_fresh` uses simulated time.
+4. **Match what live was subscribed to.** The recording holds ~270 symbols; live saw only the 56 stocks/indices plus its option ladder, ATM pair
+   and held contract. Feed only those (let `_tick_atm_watch` drive `_option_symbols`, stub the network side of `set_option_ladder` /
+   `set_*_atm_watch`), and when a symbol is added feed a synthetic snapshot built from its last recorded line (live gets a snapshot stamped at bar
+   start for a new symbol). Otherwise the replay has fresher option prices than live had and takes extra trades.
+5. **Look-ahead in the warm-up.** For day D: REST history with `to_date` = the previous trading day; index archive filtered to `start_time < D`.
+6. **Settings.** Use the recording's `settings` marker (`effective` = code defaults + static numbers + stored rows) for D, not today's rows.
+   Only days where `feedlog.day_status()` is True are valid.
+7. **Acceptance check for Phase 1.** Replay one combination with the day's recorded settings and compare with that day's `positions` rows: entry
+   times, direction, strike, exit reason. Before a full day exists, smoke-test on `data/feed/dev/capture-2026-12-18-1208-150s.jsonl.gz` (150 s of
+   real feed) and on the partial 2026-12-18 afternoon recording.
+8. **Runner.** Its own compose service (`restart: unless-stopped`, `cpus: "4"`), workers niced, results upserted per (day, combination).
+
 ## 13. Risks and limits
 
 - Tick resolution (about 1 s) until the exact-feed recorder has data.
