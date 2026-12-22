@@ -315,7 +315,7 @@ class Recorder:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
             if self._unfinished:
-                self.writer.event("recorder_stop")        # stopped in the middle of a session = an incomplete day
+                self.writer.event("recorder_stop", stats=self.writer.stats())   # a stop in the middle of a session
             self.writer.stop()
 
 

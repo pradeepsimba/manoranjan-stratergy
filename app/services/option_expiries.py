@@ -86,8 +86,22 @@ async def refresh(client: httpx.AsyncClient) -> None:
             _warned.discard(underlying)
 
 
+RETRY_FIRST_S = 15          # while a cache entry is still missing (backend not up yet after a boot): retry fast...
+RETRY_MAX_S = 300           # ...backing off to this
+
+
 async def refresh_loop() -> None:
+    """Refresh every REFRESH_INTERVAL_S once the cache holds both underlyings. The machine boots at 09:00 and the backend is often
+    not answering yet (502) on the first try; waiting the full 30 minutes then left the app on the local weekday/holiday fallback
+    rule until ~09:30 (found 2026-12-22). Until every underlying has data, retry after 15 s, doubling up to 5 min."""
+    needed = {cfg.BN_OPTION_UNDERLYING.upper(), cfg.NF_OPTION_UNDERLYING.upper()}
     async with httpx.AsyncClient(verify=False, timeout=30.0) as client:
+        misses = 0
         while True:
             await refresh(client)
-            await asyncio.sleep(REFRESH_INTERVAL_S)
+            if needed.issubset(_CACHE):
+                misses = 0
+                await asyncio.sleep(REFRESH_INTERVAL_S)
+            else:
+                await asyncio.sleep(min(RETRY_FIRST_S * (2 ** misses), RETRY_MAX_S))
+                misses = min(misses + 1, 10)

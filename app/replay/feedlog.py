@@ -282,69 +282,86 @@ def list_days(directory: str) -> list:
     return sorted(days)
 
 
+def _scan(path: str):
+    """Yield ("tick", None) for a feed line and ("ev", record) for a marker. Only markers are parsed. Raises
+    EOFError/zlib.error/OSError for a file that is cut short."""
+    with gzip.open(path, "rb") as f:
+        for line in f:
+            if b',"ev":' in line[:40]:
+                try:
+                    yield "ev", json.loads(line)
+                except ValueError:
+                    continue
+            elif line.strip():
+                yield "tick", None
+
+
 def day_status(directory: str, day: str, min_lines: int = 100_000, latest_start: str = "09:20",
-               max_disconnected_s: float = 300.0):
+               max_disconnected_s: float = 300.0, market_close: str = "15:30"):
     """(ok, reason): is this day a FULL, clean recording a replay may be trusted on? All of these must hold:
-      - exactly one segment (a restart in the middle of the day leaves a hole nothing marks);
       - the first `connected` marker is at or before `latest_start` IST (the recorder was up from the open);
-      - the last record is the recorder's own `session_end` (a crash or an unfinished day has none);
-      - session_end reports no dropped lines (full queue / low-disk pause);
+      - the final segment ends with the recorder's own `session_end`, and every earlier segment ends with a graceful
+        `recorder_stop` (a redeploy/restart in the middle of the day is fine; a crash leaves no such marker and its gap is unknown);
+      - no segment reports dropped lines (full queue / low-disk pause);
       - at least `min_lines` feed lines (a day with the feeder or backend down holds only markers);
-      - total time disconnected from the feeder is at most `max_disconnected_s`.
+      - the total time disconnected from the feeder - including the gaps between segments - is at most `max_disconnected_s`
+        (the replay treats every disconnect as the live app did: no entries while the feed is down).
     Only marker lines are parsed (feed lines are just counted), so this is cheap even for a ~500 MB day."""
     files = day_files(directory, day)
     if not files:
         return False, "no recording"
-    if len(files) != 1:
-        return False, f"{len(files)} segments (the recorder restarted during the day)"
+    # The feeder legitimately closes its port at 15:30 (end of market); the recorder sits disconnected until 15:40. Only
+    # disconnected time BEFORE the close counts.
+    close_ms = datetime.strptime(f"{day} {market_close}", "%Y-%m-%d %H:%M").replace(tzinfo=IST).timestamp() * 1000
+
+    def _down(start_ms, end_ms):
+        return max(0.0, (min(end_ms, close_ms) - min(start_ms, close_ms)) / 1000.0)
+
     ticks = 0
-    last_ev = None
     first_connect = None
     down_since = None
     down_total = 0.0
-    session_end = None
-    try:
-        with gzip.open(files[0], "rb") as f:
-            try:
-                for line in f:
-                    if b',"ev":' not in line[:40]:
-                        if line.strip():
-                            ticks += 1
-                            last_ev = None
-                        continue
-                    try:
-                        rec = json.loads(line)
-                    except ValueError:
-                        continue
-                    ev, r = rec.get("ev"), rec.get("r", 0)
-                    last_ev = ev
-                    if rec.get("hdr"):
-                        continue
-                    if ev == "connected":
-                        if first_connect is None:
-                            first_connect = r
-                        if down_since is not None:
-                            down_total += (r - down_since) / 1000.0
-                            down_since = None
-                    elif ev == "disconnected" and down_since is None:
-                        down_since = r
-                    elif ev == "session_end":
-                        session_end = rec
-                        if down_since is not None:
-                            down_total += (r - down_since) / 1000.0
-                            down_since = None
-            except (EOFError, zlib.error, gzip.BadGzipFile, OSError):
-                return False, "file is cut short (crash)"
-    except OSError as e:
-        return False, f"unreadable ({e})"
-    if session_end is None or last_ev != "session_end":
-        return False, "no clean end of session (no session_end as the last record)"
+    last_ev = None
+    stop_stats = []
+    for i, path in enumerate(files):
+        last_ev = None
+        try:
+            for kind, rec in _scan(path):
+                if kind == "tick":
+                    ticks += 1
+                    last_ev = None
+                    continue
+                ev, r = rec.get("ev"), rec.get("r", 0)
+                last_ev = ev
+                if rec.get("hdr"):
+                    continue
+                if ev == "connected":
+                    if first_connect is None:
+                        first_connect = r
+                    if down_since is not None:
+                        down_total += _down(down_since, r)
+                        down_since = None
+                elif ev == "disconnected" and down_since is None:
+                    down_since = r
+                elif ev in ("session_end", "recorder_stop"):
+                    stop_stats.append(rec.get("stats") or {})
+                    if ev == "session_end" and down_since is not None:
+                        down_total += _down(down_since, r)
+                        down_since = None
+        except (EOFError, zlib.error, gzip.BadGzipFile, OSError):
+            return False, f"segment {i + 1} is cut short (crash)"
+        want = "session_end" if i == len(files) - 1 else "recorder_stop"
+        if last_ev != want:
+            return False, (f"segment {i + 1} does not end cleanly (no {want}): " +
+                           ("the recorder crashed or the day is unfinished" if want == "session_end"
+                            else "the recorder crashed; the length of the gap is unknown"))
     limit = datetime.strptime(f"{day} {latest_start}", "%Y-%m-%d %H:%M").replace(tzinfo=IST).timestamp() * 1000
     if first_connect is None or first_connect > limit:
         return False, f"recording started late (first connect after {latest_start} IST)"
-    st = session_end.get("stats") or {}
-    if st.get("dropped_queue", 0) or st.get("dropped_disk", 0):
-        return False, f"lines were dropped (queue {st.get('dropped_queue')}, disk {st.get('dropped_disk')})"
+    dq = sum(st.get("dropped_queue", 0) for st in stop_stats)
+    dd = sum(st.get("dropped_disk", 0) for st in stop_stats)
+    if dq or dd:
+        return False, f"lines were dropped (queue {dq}, disk {dd})"
     if ticks < min_lines:
         return False, f"only {ticks} feed lines (feeder or backend was down?)"
     if down_total > max_disconnected_s:
