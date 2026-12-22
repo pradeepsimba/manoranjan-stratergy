@@ -1,6 +1,6 @@
 # Daily tick-replay backtest and settings sweep: plan
 
-Status: Phase 0 (recorder) built; the rest is plan. Date: 2026-12-18.
+Status (2026-12-22): Phase 0 (recorder) deployed and recording; Phase 1 (replay engine), the first Phase 3 pieces (result tables, runner, 30-combination Stage 1, report) and the Phase 4 compose service `sweep` are BUILT and tested on Monday 2026-12-21's recording, not yet validated against a live-traded day (section 12c).
 
 ## 1. Goal
 
@@ -192,11 +192,28 @@ replay cannot reproduce live behaviour within a stated tolerance, do not use its
 | Phase | Deliverable | Notes |
 |---|---|---|
 | 0 | Daily recorder of the exact feed lines (compressed) | BUILT 2026-12-18, tested on a fake feed + a 150 s real capture; deploy after 15:30 IST, then check the first full day (section 4). |
-| 1 | Clock abstraction plus single-day replay from DB ticks | Inventory all wall-clock uses first. |
-| 2 | Validation against 3 or more live-traded days | Gate: do not continue if it does not reproduce. |
-| 3 | Sweep runner plus results tables | Process pool, fixed first grid. |
-| 4 | Resumable sweep service | Runs while the machine is on (09:00-16:00 weekdays), 4 cores, lowest priority, restarts itself, resumes where it stopped. |
+| 1 | Clock abstraction plus single-day replay from the RECORDED feed | BUILT 2026-12-22 (`app/replay/engine.py`, `daydata.py`). See section 12c. |
+| 2 | Validation against 3 or more live-traded days | Tool built (`python -m app.replay.validate DAY`); waiting for recorded days on which the live app traded (Monday had none). Gate: do not trust sweep results until it reproduces. |
+| 3 | Sweep runner plus results tables | BUILT (`sweep.py`, `store.py`, `combos.py`, `report.py`); first grid = 30 one-change-from-baseline combinations. |
+| 4 | Resumable sweep service | Compose service `sweep` written (4 cpus, low CPU share, niced workers, 10 GB cap, restart unless-stopped). Start with `docker compose up -d --build sweep`. |
 | 5 | Weekly report query or page | Ranks combinations with the rules in section 11. |
+
+## 12c. What was built and measured (2026-12-22)
+
+Files (all under `app/replay/`, nothing in the live app imports them): `daydata.py` (one streaming pass over a recording -> compact per-day pickle in `data/replay-cache/`, keeps ~30% of the lines: indices, the 54 stocks, option 1m lines), `engine.py` (one day x one settings combination, real `SchedulerService` stage functions on a simulated clock, fake DB/WS/feed client, one run per process), `history.py` (index bars of EARLIER days from `bn_index_bars`/`nf_index_bars`, what the live app restores at startup), `combos.py` (PINNED_BASE = live settings of 2026-12-22 + `STAGE1`), `store.py` (`sweep_combo`, `sweep_day`, `sweep_trade` in the `nifty` DB, created by the sweep itself), `sweep.py` (the resumable runner), `report.py`, `validate.py`.
+
+Measured on Monday 2026-12-21 (a day with NO signal: basket score never reached 0.30 inside a window; live took 0 trades too):
+- one run = ~105-125 s wall in "fast" mode (1 CPU, niced, while the live app ran; 131k passes, 1.8M feed lines delivered); "exact" mode (a pass on every 5m line of every stock) 510-550 s. Day cache build 145 s, 3.9M of 13.2M lines kept.
+- 30 combinations x ~115 s = ~1 core-hour per day; with 3 workers ~20 min per recorded day. The 8,550-run full grid of section 6 does NOT fit in one machine-day (4 cores x 7 h = ~900 runs); grow Stage 1 in steps.
+- With a loose setting (threshold 0.08, filters off) the engine produced 10 trades with sane behaviour: entries only at window start and 60 s+ after the previous exit (cooldown), exits at +12.2 s for TIME_SCRATCH (12 s stop + 0.2 s exit delay), the cap of 10 stopped trading at 10:10. Fast and exact modes produced the same 10 trades (same instrument/strike/direction, entry times within ~0.1 s) but not bit-identical premiums (pass timing differs; two exit premiums differed by 0.3 and 2.6, day gross -607 vs -627).
+- Index bars after the replay equal the live app's own archive for 12-21 (35 of 36 bars identical OHLCV; the 36th is the bar the live app was restarted in, the replay's is the complete one). The live app's archive is partial on days it was restarted - the preload history for the NEXT day inherits that gap exactly as the live app does.
+- Live evidence cross-check: the live app logged no `[filter]`/`[cooldown]` signal lines on 12-21, consistent with the replay's max in-window score (BN +0.10/-0.24, NF +0.16/-0.25 vs threshold 0.30). (The live app's container logs were saved to `data/live-logs/` before the 12-22 rebuild.)
+
+Things to know when reading results:
+- The stored `settings` marker comes from the RECORDER's own reading of `app_settings` (defaults + stored rows), not from the live app's startup validation. On one earlier day the live app's window 2 ran about 13:45-14:45 while the stored rows said 14:44-14:45; the sweep therefore does NOT use the recorded settings: every combination is PINNED_BASE + changes (see `combos.py`).
+- No stock history is loaded (the strategy's VWAP uses today's bars only); index history comes from the archive tables (`< day`, no look-ahead). Expiries come from the recording's `expiries` marker.
+- Combinations whose ITM offset needs strikes the backend does not track show `no_price_passes > 0` / "blocked" in the report: not a trustworthy "no trades".
+- Acceptance check still open: `python -m app.replay.validate <day>` on a recorded day on which the live app traded (same instrument/strike/direction, entry within 2 s). Do this before believing any ranking.
 
 ## 12b. Phase 1 design notes and traps (added 2026-12-18; each one gives a plausible but WRONG result if missed)
 

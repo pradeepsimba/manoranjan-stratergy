@@ -79,6 +79,41 @@ services:
     volumes:
       - ./data/feed:/data/feed
 
+  # Settings sweep (Phase 3/4 of BACKTEST_REPLAY_PLAN.md): replays every complete recorded day through the real strategy code
+  # once per settings combination in app/replay/combos.py and stores small result rows in the nifty DB (sweep_* tables).
+  # Runs whenever the machine is on, saves each finished (combination, day) at once, resumes after a power-off, idles when
+  # nothing is pending. Lowest priority: low CPU share, workers niced, memory capped. Does not touch `app`.
+  # Start/refresh ONLY this service:  docker compose up -d --build sweep      Results:  python -m app.replay.report
+  sweep:
+    build: .
+    image: mano-sweep
+    container_name: ${SWEEP_CONTAINER_NAME:-mano-sweep}
+    restart: unless-stopped
+    logging: *default-logging
+    user: "${RECORDER_UID:-1000}:${RECORDER_GID:-1000}"
+    command: ["python", "-m", "app.replay.sweep"]
+    healthcheck:
+      disable: true
+    cpus: ${SWEEP_CPUS:-4}
+    cpu_shares: 64
+    mem_limit: ${SWEEP_MEM_LIMIT:-10g}
+    stop_grace_period: 20s
+    environment:
+      TZ: Asia/Kolkata
+      PYTHONPATH: /app
+      POSTGRES_DSN: ${POSTGRES_DSN:-}
+      SWEEP_FEED_DIR: /data/feed
+      SWEEP_CACHE_DIR: /data/replay-cache
+      SWEEP_WORKERS: ${SWEEP_WORKERS:-3}
+      SWEEP_COMBOS: ${SWEEP_COMBOS:-stage1}
+      SWEEP_SAVE_TRADES: ${SWEEP_SAVE_TRADES:-1}
+      SWEEP_IDLE_S: ${SWEEP_IDLE_S:-300}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./data/feed:/data/feed:ro
+      - ./data/replay-cache:/data/replay-cache
+
   # TLS-terminating reverse proxy in front of the SAME app container above —
   # not a second copy of it (the scheduler/WebSocket feed/AppState are an
   # in-process singleton; a second `uvicorn main:app` would duplicate the
