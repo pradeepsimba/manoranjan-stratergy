@@ -41,9 +41,14 @@ def session_vwap(candles: List[Candle], today: date) -> Optional[float]:
     """
     pv = vol = 0.0
     prefix = today.isoformat()
-    for c in candles:
-        if not c.start_time.startswith(prefix):
-            continue
+    # Candle lists are strictly chronological, so today's bars are a SUFFIX: find where it starts by
+    # walking back from the end (a handful of bars), then sum forward in the original order (identical
+    # floating-point result to a full forward scan, without touching the ~300-bar history each time).
+    first = len(candles)
+    while first > 0 and candles[first - 1].start_time.startswith(prefix):
+        first -= 1
+    for i in range(first, len(candles)):
+        c = candles[i]
         if c.volume <= 0:
             continue
         typical = (c.high + c.low + c.close) / 3.0 if (c.high and c.low) else c.close
@@ -105,9 +110,56 @@ def _session_vwap_cached(token: str, candles: List[Candle], today: date) -> Opti
     cached = _vwap_cache.get(token)
     if cached is not None and cached[0] == fingerprint:
         return cached[1]
-    vwap = session_vwap(candles, today)
+    vwap = _session_vwap_incremental(token, candles, today)
     _vwap_cache[token] = (fingerprint, vwap)
     return vwap
+
+
+# Closed-bar partial sums per token: (key, pv, vol). Only the LAST bar of a candle list is ever mutated (see
+# the long note above), so the sums over the closed bars before it can be reused while the forming bar moves.
+_closed_sums: Dict[str, Tuple[tuple, float, float]] = {}
+
+
+def _bar_pv(c: Candle) -> Tuple[float, float]:
+    """(typical*volume, volume) of one bar, or (0, 0) when it carries no volume - exactly session_vwap's per-bar step."""
+    if c.volume <= 0:
+        return 0.0, 0.0
+    typical = (c.high + c.low + c.close) / 3.0 if (c.high and c.low) else c.close
+    return typical * c.volume, c.volume
+
+
+def _session_vwap_incremental(token: str, candles: List[Candle], today: date) -> Optional[float]:
+    """Same value as session_vwap() (bit-identical: the same additions in the same order), but the
+    sum over today's CLOSED bars is cached and only the forming last bar is added each time."""
+    prefix = today.isoformat()
+    n = len(candles)
+    first = n
+    while first > 0 and candles[first - 1].start_time.startswith(prefix):
+        first -= 1
+    if first >= n:
+        return None                                    # no bar today
+    last_closed = n - 1                                # index one past the last closed bar (the forming bar is n-1)
+    if last_closed > first:
+        lc = candles[last_closed - 1]
+        key = (prefix, last_closed - first, candles[first].start_time, lc.start_time, lc.volume, lc.close, lc.high, lc.low)
+        hit = _closed_sums.get(token)
+        if hit is not None and hit[0] == key:
+            pv, vol = hit[1], hit[2]
+        else:
+            pv = vol = 0.0
+            for i in range(first, last_closed):
+                bpv, bvol = _bar_pv(candles[i])
+                if bvol:
+                    pv += bpv
+                    vol += bvol
+            _closed_sums[token] = (key, pv, vol)
+    else:
+        pv = vol = 0.0
+    bpv, bvol = _bar_pv(candles[n - 1])
+    if bvol:
+        pv += bpv
+        vol += bvol
+    return (pv / vol) if vol > 0 else None
 
 
 @dataclass(slots=True)

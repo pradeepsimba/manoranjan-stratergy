@@ -158,6 +158,8 @@ class DirectFeedClient:
                     msg = json.loads(line)
                 except ValueError:
                     continue
+                if not isinstance(msg, dict):
+                    continue
                 if "hb" in msg:
                     continue
                 self.ticks_received += 1

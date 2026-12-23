@@ -204,6 +204,9 @@ def _adjusted_weekly_expiry(tuesday_date: date) -> datetime:
     return datetime(adj_date.year, adj_date.month, adj_date.day, 15, 30, tzinfo=IST)
 
 
+_IV_MEMO: dict = {}
+
+
 def estimate_iv(closes: np.ndarray, manual_override: Optional[float] = None) -> float:
     """NF mirror of bn_pricing.estimate_iv — reads cfg.NF_IV_* instead of cfg.BN_IV_*."""
     if manual_override is not None:
@@ -216,6 +219,13 @@ def estimate_iv(closes: np.ndarray, manual_override: Optional[float] = None) -> 
     if tail.size < 4:
         return float(cfg.NF_IV_DEFAULT)
 
+    # Performance (2026-12-23): the input only changes when a 5m bar closes but this runs on every
+    # engine pass; an exact-input memo (bytes of the tail + the settings that shape the result).
+    memo_key = (tail.tobytes(), cfg.NF_IV_DEFAULT, cfg.NF_IV_MIN, cfg.NF_IV_MAX)
+    hit = _IV_MEMO.get(memo_key)
+    if hit is not None:
+        return hit
+
     log_returns = np.diff(np.log(tail))
     log_returns = log_returns[np.isfinite(log_returns)]
     if log_returns.size < 3:
@@ -223,4 +233,8 @@ def estimate_iv(closes: np.ndarray, manual_override: Optional[float] = None) -> 
 
     std_per_bar = float(np.std(log_returns, ddof=1))
     annual_vol = std_per_bar * math.sqrt(_BARS_PER_DAY * _TRADING_DAYS_PER_YEAR)
-    return max(cfg.NF_IV_MIN, min(cfg.NF_IV_MAX, annual_vol))
+    result = max(cfg.NF_IV_MIN, min(cfg.NF_IV_MAX, annual_vol))
+    if len(_IV_MEMO) >= 64:
+        _IV_MEMO.clear()
+    _IV_MEMO[memo_key] = result
+    return result

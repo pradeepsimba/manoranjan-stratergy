@@ -101,8 +101,11 @@ case "$ACTION" in
         echo "=== Deploying Docker services in background ==="
         # A failed build/start must fail the script (exit status 1): the ssl.sh line below always succeeds, so without this a
         # broken build was reported as success and dep.sh carried on while the app stayed down.
-        docker compose up -d --build || { echo "ERROR: docker compose up --build failed"; exit 1; }
-        bash "$(dirname "$0")/ssl.sh" || echo "WARNING: ssl.sh (certificate renewal) failed - containers are already up; fix certbot/snap separately."
+        docker compose up -d --build app caddy nginx || { echo "ERROR: docker compose up --build failed"; exit 1; }
+        # The recorder and sweep share the app image but are NOT rebuilt/restarted by a normal deploy (that would cut
+        # the day's recording); this only (re)starts them if they are not running (e.g. after `docker.sh stop`).
+        docker compose up -d --no-recreate feed-recorder sweep || echo "WARNING: could not start feed-recorder/sweep"
+        bash ./ssl.sh || echo "WARNING: ssl.sh (certificate renewal) failed - containers are already up; fix certbot/snap separately."
         ;;
     stop|--stop|down|--down)
         echo "=== Stopping Docker services ==="

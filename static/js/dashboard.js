@@ -40,7 +40,6 @@ function connect() {
 function handleTickUpdate(prices) {
   if (!prices) return;
   if (typeof applyStockTickPrices === 'function') applyStockTickPrices(prices);
-  if (typeof recordTickForAudit === 'function') recordTickForAudit(prices);
 }
 
 // ── Render state ──────────────────────────────────────────────────────────────

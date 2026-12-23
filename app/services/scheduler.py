@@ -85,7 +85,27 @@ _NUM_SIGNAL_CANDLES = 3    # c.html's default `numCandles` for updateGlobalSigna
 _SR_15M_REFRESH_S   = 300  # c.html's own findSupportResistance runs infrequently too
 
 
+def _dumps_chunked(payload: dict) -> str:
+    """Same text as json.dumps(payload, default=str), produced in small pieces: the two big per-stock candle
+    tables are encoded one stock at a time. The C JSON encoder holds the GIL for the whole of one call, so
+    one 700 KB call froze the event loop for ~8 ms; many ~0.1 ms calls let the loop run in between."""
+    parts = []
+    for key, value in payload.items():
+        if key in ("stockCandles", "stockCandlesNf") and isinstance(value, dict):
+            inner = ", ".join(f"{json.dumps(name)}: {json.dumps(bars, default=str)}" for name, bars in value.items())
+            parts.append(f"{json.dumps(key)}: {{{inner}}}")
+        else:
+            parts.append(f"{json.dumps(key)}: {json.dumps(value, default=str)}")
+    return "{" + ", ".join(parts) + "}"
+
+
 class SchedulerService:
+    # Memos for _tick_atm_watch (rebuilt only when their inputs change); see that method.
+    _bn_sym_memo = None
+    _nf_sym_memo = None
+    _bn_ladder_memo = None
+    _nf_ladder_memo = None
+
     def __init__(
         self,
         db:          "DatabaseService",
@@ -949,6 +969,11 @@ class SchedulerService:
         if has_clients and not self._had_alert_clients:
             price_alerts.reset_consensus_state()
         self._had_alert_clients = has_clients
+        if not has_clients:
+            # With no browser connected check_consensus() neither commits its edge state nor
+            # has anyone to broadcast to, so running it is pure waste (it reads ~18 settings and
+            # takes candle locks every pass). The next 0->positive transition resets the state.
+            return
         try:
             fired = price_alerts.check_consensus(
                 st, "BankNifty", cfg.BN_LEADER_STOCKS, cfg.BN_PRICE_ALERT_ATTR,
@@ -1070,13 +1095,26 @@ class SchedulerService:
         """
         st = get_state()
         now = _now()
+        bn_expiry = nf_expiry = None
+        # Performance (2026-12-23): this runs every engine pass. The expiry lookup is done once per
+        # instrument per pass (it used to be done twice), and the symbol pair / ladder are rebuilt only
+        # when their inputs (expiry, strike / ladder centre, offset) change.
         if st.bn_index_ltp > 0:
             strike = self._strike_with_hysteresis(
                 st.bn_index_ltp, self._bn_atm_watch_strike, 100,
                 self._BN_ATM_HYSTERESIS_PTS, get_atm_strike)
-            expiry = bn_get_next_expiry(now)
-            ce = build_monthly_option_symbol(cfg.BN_OPTION_UNDERLYING, expiry, strike, "CE")
-            pe = build_monthly_option_symbol(cfg.BN_OPTION_UNDERLYING, expiry, strike, "PE")
+            expiry = bn_expiry = bn_get_next_expiry(now)
+            # The broker's symbol prefix (option_expiries cache) is an input of the symbol text and arrives
+            # late / refreshes every 30 min, so it is part of every memo key.
+            bn_prefix = option_expiries.symbol_prefix(cfg.BN_OPTION_UNDERLYING, expiry)
+            memo = self._bn_sym_memo
+            if (memo is not None and memo[0] == expiry and memo[1] == strike
+                    and memo[2] == cfg.BN_OPTION_UNDERLYING and memo[4] == bn_prefix):
+                ce, pe = memo[3]
+            else:
+                ce = build_monthly_option_symbol(cfg.BN_OPTION_UNDERLYING, expiry, strike, "CE")
+                pe = build_monthly_option_symbol(cfg.BN_OPTION_UNDERLYING, expiry, strike, "PE")
+                self._bn_sym_memo = (expiry, strike, cfg.BN_OPTION_UNDERLYING, (ce, pe), bn_prefix)
             if (ce, pe) != self._bn_atm_watch_symbols and self._atm_resub_ok(
                     now, self._bn_atm_watch_last_resub_at):
                 self._bn_atm_watch_symbols = (ce, pe)
@@ -1088,18 +1126,29 @@ class SchedulerService:
             atm = get_atm_strike(st.bn_index_ltp)
             if self._bn_ladder_center is None or abs(atm - self._bn_ladder_center) >= 2 * 100:
                 self._bn_ladder_center = atm
-            self._bn_ladder_symbols = self._option_ladder(
-                self._bn_ladder_center, 100, cfg.BN_ITM_OFFSET_POINTS, cfg.BN_OPTION_UNDERLYING,
-                bn_get_next_expiry(now), build_monthly_option_symbol)
+            lkey = (self._bn_ladder_center, cfg.BN_ITM_OFFSET_POINTS, cfg.BN_OPTION_UNDERLYING, bn_expiry,
+                    option_expiries.symbol_prefix(cfg.BN_OPTION_UNDERLYING, bn_expiry))
+            if self._bn_ladder_memo is None or self._bn_ladder_memo[0] != lkey:
+                self._bn_ladder_memo = (lkey, self._option_ladder(
+                    self._bn_ladder_center, 100, cfg.BN_ITM_OFFSET_POINTS, cfg.BN_OPTION_UNDERLYING,
+                    bn_expiry, build_monthly_option_symbol))
+            self._bn_ladder_symbols = self._bn_ladder_memo[1]
         elif not cfg.USE_REAL_OPTION_PRICES:
             self._bn_ladder_symbols = ()
         if st.nf_index_ltp > 0:
             strike = self._strike_with_hysteresis(
                 st.nf_index_ltp, self._nf_atm_watch_strike, 50,
                 self._NF_ATM_HYSTERESIS_PTS, nf_get_atm_strike)
-            expiry = nf_get_next_expiry(now)
-            ce = build_weekly_option_symbol(cfg.NF_OPTION_UNDERLYING, expiry, strike, "CE")
-            pe = build_weekly_option_symbol(cfg.NF_OPTION_UNDERLYING, expiry, strike, "PE")
+            expiry = nf_expiry = nf_get_next_expiry(now)
+            nf_prefix = option_expiries.symbol_prefix(cfg.NF_OPTION_UNDERLYING, expiry)
+            memo = self._nf_sym_memo
+            if (memo is not None and memo[0] == expiry and memo[1] == strike
+                    and memo[2] == cfg.NF_OPTION_UNDERLYING and memo[4] == nf_prefix):
+                ce, pe = memo[3]
+            else:
+                ce = build_weekly_option_symbol(cfg.NF_OPTION_UNDERLYING, expiry, strike, "CE")
+                pe = build_weekly_option_symbol(cfg.NF_OPTION_UNDERLYING, expiry, strike, "PE")
+                self._nf_sym_memo = (expiry, strike, cfg.NF_OPTION_UNDERLYING, (ce, pe), nf_prefix)
             if (ce, pe) != self._nf_atm_watch_symbols and self._atm_resub_ok(
                     now, self._nf_atm_watch_last_resub_at):
                 self._nf_atm_watch_symbols = (ce, pe)
@@ -1111,9 +1160,13 @@ class SchedulerService:
             atm = nf_get_atm_strike(st.nf_index_ltp)
             if self._nf_ladder_center is None or abs(atm - self._nf_ladder_center) >= 2 * 50:
                 self._nf_ladder_center = atm
-            self._nf_ladder_symbols = self._option_ladder(
-                self._nf_ladder_center, 50, cfg.NF_ITM_OFFSET_POINTS, cfg.NF_OPTION_UNDERLYING,
-                nf_get_next_expiry(now), build_weekly_option_symbol)
+            lkey = (self._nf_ladder_center, cfg.NF_ITM_OFFSET_POINTS, cfg.NF_OPTION_UNDERLYING, nf_expiry,
+                    option_expiries.symbol_prefix(cfg.NF_OPTION_UNDERLYING, nf_expiry))
+            if self._nf_ladder_memo is None or self._nf_ladder_memo[0] != lkey:
+                self._nf_ladder_memo = (lkey, self._option_ladder(
+                    self._nf_ladder_center, 50, cfg.NF_ITM_OFFSET_POINTS, cfg.NF_OPTION_UNDERLYING,
+                    nf_expiry, build_weekly_option_symbol))
+            self._nf_ladder_symbols = self._nf_ladder_memo[1]
         elif not cfg.USE_REAL_OPTION_PRICES:
             self._nf_ladder_symbols = ()
 
@@ -1565,6 +1618,7 @@ class SchedulerService:
                 # alone can't detect. Explicit eviction here closes that gap
                 # outright instead of just documenting around it.
                 scalp_signals._vwap_cache.pop(token_key, None)
+                scalp_signals._closed_sums.pop(token_key, None)
                 bn_breakout._sr_cache.pop(token_key, None)
 
             bn_hist = await fetch_indicator_history(
@@ -1592,6 +1646,7 @@ class SchedulerService:
                     st.candles_5m[token_key] = _deque(candles, maxlen=cfg.MAX_CANDLE_BUFFER)
                 # Same whole-list-replace cache eviction as the BN block above.
                 scalp_signals._vwap_cache.pop(token_key, None)
+                scalp_signals._closed_sums.pop(token_key, None)
                 bn_breakout._sr_cache.pop(token_key, None)
 
             # 1 day back, matching BN_INDEX_NAME's own fetch — an older repo
@@ -1697,14 +1752,19 @@ class SchedulerService:
                     active_nf_snapshot = copy.copy(st.active_trade_nf) if st.active_trade_nf is not None else None
                     closed_snapshot    = list(st.closed_trades)
                     closed_nf_snapshot = list(st.closed_trades_nf)
-                    payload = await loop.run_in_executor(
-                        None, self._build_payload,
+                    # Built AND serialized in the worker thread (it used to be json.dumps of a ~700 KB dict
+                    # on the event loop, ~8 ms every second stalling the trading loop); see _dumps_chunked.
+                    message = await loop.run_in_executor(
+                        None, self._build_payload_json,
                         active_snapshot, active_nf_snapshot, closed_snapshot, closed_nf_snapshot,
                     )
-                    await self._ws.broadcast(json.dumps(payload, default=str))
+                    await self._ws.broadcast(message)
             except Exception as e:
                 print(f"Dashboard push error: {e}")
             await asyncio.sleep(1)
+
+    def _build_payload_json(self, *args) -> str:
+        return _dumps_chunked(self._build_payload(*args))
 
     def _collect_all_candles(self, st) -> dict:
         """BankNifty index + all 14 BN stocks, keyed by TOKEN — for the Stock

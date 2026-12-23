@@ -80,6 +80,11 @@ def _leader_qty_surge(leader_recent: Dict[str, List[Candle]]) -> Dict[str, bool]
 # read the same as before.
 
 
+# (now, itm offset, expiry, iv, ce strike, pe strike, ce premium, pe premium) of the last display pricing.
+_display_cache: Optional[tuple] = None
+_DISPLAY_REFRESH_S = 0.0   # 0 = recompute the display pricing on EVERY evaluation (user decision 2026-12-23: every tick)
+
+
 def evaluate_entry(
     now: datetime,
     bn_recent_candles: List[Candle],
@@ -229,17 +234,30 @@ def evaluate_entry(
     # Deep-ITM CE/PE strike/premium — computed unconditionally (both sides)
     # for the live dashboard's "what would this cost right now" display,
     # same convention the old ATM quote used.
+    # Performance (2026-12-23): this block is DISPLAY-ONLY unless a signal is ready (the strike/premium
+    # that matter are recomputed fresh in that case), yet it ran two Black-Scholes pricings + an IV
+    # estimate + an expiry lookup on every engine pass (up to ~200/s). While no signal is ready it is
+    # now refreshed at most every _DISPLAY_REFRESH_S seconds; a ready signal always gets a fresh value.
+    global _display_cache
     itm_iv: Optional[float] = None
     itm_ce_strike = itm_pe_strike = None
     itm_ce_premium = itm_pe_premium = None
-    itm_expiry = get_next_expiry(now)
-    if bn_close > 0:
-        T = time_to_expiry_years(now, itm_expiry)
-        itm_iv = estimate_iv(bn_closes_lookback)
-        itm_ce_strike = get_itm_strike(bn_close, "CE", cfg.BN_ITM_OFFSET_POINTS)
-        itm_pe_strike = get_itm_strike(bn_close, "PE", cfg.BN_ITM_OFFSET_POINTS)
-        itm_ce_premium = black_scholes(bn_close, itm_ce_strike, T, cfg.BN_RISK_FREE_RATE, itm_iv, "CE")["price"]
-        itm_pe_premium = black_scholes(bn_close, itm_pe_strike, T, cfg.BN_RISK_FREE_RATE, itm_iv, "PE")["price"]
+    cached = _display_cache
+    if (not (buy_ready or sell_ready) and bn_close > 0 and cached is not None
+            and 0.0 <= (now - cached[0]).total_seconds() < _DISPLAY_REFRESH_S
+            and cached[1] == cfg.BN_ITM_OFFSET_POINTS):
+        itm_expiry, itm_iv, itm_ce_strike, itm_pe_strike, itm_ce_premium, itm_pe_premium = cached[2:]
+    else:
+        itm_expiry = get_next_expiry(now)
+        if bn_close > 0:
+            T = time_to_expiry_years(now, itm_expiry)
+            itm_iv = estimate_iv(bn_closes_lookback)
+            itm_ce_strike = get_itm_strike(bn_close, "CE", cfg.BN_ITM_OFFSET_POINTS)
+            itm_pe_strike = get_itm_strike(bn_close, "PE", cfg.BN_ITM_OFFSET_POINTS)
+            itm_ce_premium = black_scholes(bn_close, itm_ce_strike, T, cfg.BN_RISK_FREE_RATE, itm_iv, "CE")["price"]
+            itm_pe_premium = black_scholes(bn_close, itm_pe_strike, T, cfg.BN_RISK_FREE_RATE, itm_iv, "PE")["price"]
+            _display_cache = (now, cfg.BN_ITM_OFFSET_POINTS, itm_expiry, itm_iv, itm_ce_strike, itm_pe_strike,
+                              itm_ce_premium, itm_pe_premium)
 
     signal: Optional[BNSignal] = None
     wobi_value: Optional[float] = None

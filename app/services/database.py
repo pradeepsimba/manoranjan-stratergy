@@ -253,6 +253,11 @@ class DatabaseService:
         self._pool = await asyncpg.create_pool(cfg.POSTGRES_DSN, min_size=2, max_size=15)
         async with self._pool.acquire() as conn:
             await conn.execute(_SCHEMA)
+            # A backtest still 'running' here was killed by a restart/crash (it runs inside this process):
+            # without this the dashboard finds it on every page load, hides the Run button and polls forever.
+            await conn.execute(
+                "UPDATE backtest_runs SET status='error', error='interrupted by a restart', finished_at=NOW() "
+                "WHERE status='running'")
         print("PostgreSQL connected and schema applied")
 
     async def close(self) -> None:

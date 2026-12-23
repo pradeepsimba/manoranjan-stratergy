@@ -84,7 +84,25 @@ def closed_tail_closes(candles: List[Candle], n: int) -> np.ndarray:
     closes are extracted only needs to happen here.
     """
     tail = closed_tail(candles, n)
-    return np.fromiter((c.close for c in tail), np.float64, len(tail))
+    if not tail:
+        return np.empty(0, dtype=np.float64)
+    # Performance (2026-12-23): called on every engine pass (~100-200/s) with a list whose closed bars
+    # have NOT changed (only the forming last bar moves, and it is excluded). Re-extracting 200 closes
+    # each time was the single biggest cost of the pass, so the array is memoized on the identity and
+    # values of the bars that define it. The returned array is read-only (shared between callers).
+    first, last = tail[0], tail[-1]
+    key = (n, len(tail), id(first), first.start_time, first.close, id(last), last.start_time, last.close)
+    arr = _CLOSES_MEMO.get(key)
+    if arr is None:
+        arr = np.fromiter((c.close for c in tail), np.float64, len(tail))
+        arr.setflags(write=False)
+        if len(_CLOSES_MEMO) >= 16:
+            _CLOSES_MEMO.clear()
+        _CLOSES_MEMO[key] = arr
+    return arr
+
+
+_CLOSES_MEMO: dict = {}
 
 
 def iv_lookback_closes(candles: List[Candle], iv_lookback_bars: int) -> np.ndarray:

@@ -29,12 +29,13 @@ def in_trading_window(now: datetime) -> bool:
     13:45-14:45 IST, dynamic since 2026-09-23 — see config.py's SCALP_WINDOW1/
     2_*). Shared by BN and NF (one set of windows, not a pair per instrument).
     """
-    t = now.time()
-    w1 = (time(cfg.SCALP_WINDOW1_START_HOUR, cfg.SCALP_WINDOW1_START_MIN)
-          <= t <= time(cfg.SCALP_WINDOW1_END_HOUR, cfg.SCALP_WINDOW1_END_MIN))
-    w2 = (time(cfg.SCALP_WINDOW2_START_HOUR, cfg.SCALP_WINDOW2_START_MIN)
-          <= t <= time(cfg.SCALP_WINDOW2_END_HOUR, cfg.SCALP_WINDOW2_END_MIN))
-    return w1 or w2
+    # Plain tuple comparison instead of building four datetime.time objects per call (this runs several
+    # times per engine pass); identical semantics: start <= t <= end, both at HH:MM:00.000000.
+    t = (now.hour, now.minute, now.second, now.microsecond)
+    return ((cfg.SCALP_WINDOW1_START_HOUR, cfg.SCALP_WINDOW1_START_MIN, 0, 0)
+            <= t <= (cfg.SCALP_WINDOW1_END_HOUR, cfg.SCALP_WINDOW1_END_MIN, 0, 0)
+            or (cfg.SCALP_WINDOW2_START_HOUR, cfg.SCALP_WINDOW2_START_MIN, 0, 0)
+            <= t <= (cfg.SCALP_WINDOW2_END_HOUR, cfg.SCALP_WINDOW2_END_MIN, 0, 0))
 
 
 def max_trades_ok(trades_today: int) -> bool:

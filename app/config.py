@@ -13,11 +13,13 @@ consensus-required counts, purely client-side notification tuning — never
 read by the trading engine) live dynamic in _DEFAULTS, resolved through the
 module-level __getattr__ (PEP 562) with this precedence:
 
-    1. thread-local overrides  — active only inside a thread that shares
-                                 memory with the live event loop
-    2. runtime overrides       — dashboard Settings page, persisted in the
+    1. runtime overrides       — dashboard Settings page, persisted in the
                                  app_settings table and applied at startup
-    3. the hard default below
+    2. the hard default below
+
+(A third, thread-local override layer existed until 2026-12-23. Backtest day
+workers became OS processes on 2026-09-23, so it had no callers, and it cost
+an extra lookup on every dynamic setting read on the tick path: removed.)
 
 CORRECTED 2026-09-24 (found in review — this section was stale on two counts
 since the 2026-09-23 "Scalp Timing" Settings-page group was added): (a) Alerts
@@ -33,13 +35,6 @@ default-argument value on the strength of the old wording above — they are
 genuinely live-tunable, load-bearing risk parameters now, not inert
 notification config.
 
-(Thread-local overrides above are, separately, ALSO effectively moot now for
-an unrelated reason: app/backtest/engine.py's day-level parallelism moved
-from a ThreadPoolExecutor to real OS processes on 2026-09-23 — see
-CLAUDE.md's "Backtest day-level parallelism" note — so cfg.thread_overrides
-currently has zero real callers repo-wide, not because no bt=True tunable
-exists, but because nothing runs backtest workers as threads any more.)
-
 `import app.config as cfg; cfg.BN_ALERT_CONSENSUS_REQUIRED` therefore always
 returns the CURRENT value. Code must read a dynamic cfg attribute at call
 time — never copy it into a module-level constant or default-argument value,
@@ -52,10 +47,8 @@ places.
 """
 
 import os
-import threading
-from contextlib import contextmanager
 from datetime import date
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, List, Optional
 
 # ── Static: custom market data server ────────────────────────────────────────
 API_HOST          = "algo.vaangamart.com"
@@ -1162,7 +1155,7 @@ _DEFAULTS: Dict[str, Any] = {
     # confusing state nobody actually wants) — enforced by
     # settings.validate_scalp_windows, which despite its name is this
     # repo's one shared cross-field validation checkpoint (see its own
-    # docstring). Defaults to OFF, same as BN_REQUIRE_MIN_VOLATILITY —
+    # docstring). Defaults to ON since 2026-11-28 (was OFF), same as BN_REQUIRE_MIN_VOLATILITY —
     # conventional "trade with the trend" wisdom, but NOT what this app's
     # own real trade history showed (see BN_REQUIRE_AGAINST_TREND's
     # comment above) — offered as an available lever, not a recommendation.
@@ -1257,7 +1250,6 @@ _DEFAULTS: Dict[str, Any] = {
 }
 
 _runtime_overrides: Dict[str, Any] = {}
-_thread_ctx = threading.local()
 
 
 def __getattr__(name: str) -> Any:
@@ -1268,9 +1260,6 @@ def __getattr__(name: str) -> Any:
         raise AttributeError(
             f"module 'app.config' has no attribute {name!r}"
         ) from None
-    local = getattr(_thread_ctx, "overrides", None)
-    if local is not None and name in local:
-        return local[name]
     return _runtime_overrides.get(name, default)
 
 
@@ -1303,22 +1292,3 @@ def clear_runtime_overrides(keys: Optional[List[str]] = None) -> None:
     else:
         for k in keys:
             _runtime_overrides.pop(k, None)
-
-
-# ── Per-thread overrides (backtest workers ONLY — never the event loop) ──────
-
-@contextmanager
-def thread_overrides(overrides: Dict[str, Any]) -> Iterator[None]:
-    """
-    Scope config overrides to the current thread. Used by backtest day-workers
-    so a run's parameters never leak into the live engine, whose event loop
-    keeps reading the global runtime values.
-    """
-    prev = getattr(_thread_ctx, "overrides", None)
-    merged = dict(prev) if prev else {}
-    merged.update(overrides)
-    _thread_ctx.overrides = merged
-    try:
-        yield
-    finally:
-        _thread_ctx.overrides = prev

@@ -233,10 +233,10 @@ SPEC: List[Dict[str, Any]] = [
     # which backtest's _try_entry doesn't go through.
     _s("BN_REQUIRE_MIN_VOLATILITY", "BankNifty: skip entries in a flat market", "bool", "Scalp Timing",
        bt=False,
-       help_="When ON, rejects a new entry if BankNifty's index range over the last 3 closed 5m bars is below the threshold below — i.e. skips entering when the market genuinely isn't moving. OFF by default: checked against one real bad day (2026-10-22) and that day's own range was NOT unusually low, so this is an available lever, not a validated fix — it catches a literally-quiet market, not general chop/whipsaw."),
+       help_="When ON, rejects a new entry if BankNifty's index range over the last 3 closed 5m bars is below the threshold below — i.e. skips entering when the market genuinely isn't moving. ON by default since 2026-11-28 (was OFF): checked against one real bad day (2026-10-22) and that day's own range was NOT unusually low, so this is an available lever, not a validated fix — it catches a literally-quiet market, not general chop/whipsaw."),
     _s("NF_REQUIRE_MIN_VOLATILITY", "Nifty 50: skip entries in a flat market", "bool", "Scalp Timing",
        bt=False,
-       help_="When ON, rejects a new entry if Nifty 50's index range over the last 3 closed 5m bars is below the threshold below — i.e. skips entering when the market genuinely isn't moving. OFF by default: checked against one real bad day (2026-10-22) and that day's own range was NOT unusually low, so this is an available lever, not a validated fix — it catches a literally-quiet market, not general chop/whipsaw."),
+       help_="When ON, rejects a new entry if Nifty 50's index range over the last 3 closed 5m bars is below the threshold below — i.e. skips entering when the market genuinely isn't moving. ON by default since 2026-11-28 (was OFF): checked against one real bad day (2026-10-22) and that day's own range was NOT unusually low, so this is an available lever, not a validated fix — it catches a literally-quiet market, not general chop/whipsaw."),
     _s("BN_MIN_VOLATILITY_PTS", "BankNifty min 15-min range (pts)", "float", "Scalp Timing",
        min_=1, max_=500, step=1, bt=False,
        help_="Minimum BankNifty index range (high-low) required over the last 3 closed 5m bars before a new entry is allowed, when the toggle above is ON. Only matters if BN_REQUIRE_MIN_VOLATILITY is ON."),
@@ -375,7 +375,7 @@ def _coerce(spec: Dict[str, Any], raw: Any) -> Any:
         raise ValueError(f"{key}: expected a number, not true/false")
     try:
         val = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):      # OverflowError: an integer too large for a float (10**400)
         raise ValueError(f"{key}: expected a number") from None
     if not math.isfinite(val):
         # NaN/Infinity: Python's json module accepts these non-standard
@@ -451,7 +451,7 @@ _WINDOWS = [
 _SCALP_TIMING_ATTRS = [k for s in SPEC if s["group"] == "Scalp Timing" for k in _attr_keys(s)]
 
 
-def validate_scalp_windows(effective: Dict[str, Any]) -> None:
+def validate_scalp_windows(effective: Dict[str, Any], *, check_stop_vs_spread: bool = True) -> None:
     """
     `effective` must have all 8 SCALP_WINDOW*_HOUR/MIN attrs (already-coerced
     ints), plus (since 2026-09-29) SCAN_START_HOUR/MIN and CUTOFF_HOUR/MIN.
@@ -489,6 +489,16 @@ def validate_scalp_windows(effective: Dict[str, Any]) -> None:
             f"{cfg.SESSION_END_HOUR:02d}:{cfg.SESSION_END_MIN:02d} session "
             f"end, or the exits-only CUTOFF phase would never trigger"
         )
+    # The target/stop levels hang off the PADDED entry premium (entry mark + spread penalty) but are
+    # compared with the RAW mark, so a stop distance <= the spread penalty is already breached on the
+    # very first evaluation and every trade would stop out instantly.
+    for pre in (("BN", "NF") if check_stop_vs_spread else ()):
+        stop = effective.get(f"{pre}_SCALP_STOP_RS")
+        pen = effective.get(f"{pre}_SPREAD_PENALTY_RS")
+        if stop is not None and pen is not None and stop <= pen:
+            raise ValueError(
+                f"{pre} stop (Rs {stop:g}) must be larger than the {pre} spread penalty (Rs {pen:g}), "
+                f"or every trade is stopped out on its first evaluation")
     for sh, sm, eh, em, label in _WINDOWS:
         if effective[sh] * 60 + effective[sm] >= effective[eh] * 60 + effective[em]:
             raise ValueError(f"{label}: start time must be before end time")
@@ -618,12 +628,30 @@ async def load_and_apply(db) -> None:
                 print(f"Settings: stored {inst} trend filters conflict (against-trend and "
                       f"with-trend both ON) - dropped stored {dropped}, using defaults for "
                       f"those; other overrides kept")
+        # A stored stop <= spread penalty (a penalty saved before that rule existed) would make every trade
+        # stop out on its first evaluation. The two live in different groups, so drop just that instrument's
+        # stop+penalty rows (code defaults apply) rather than reverting a whole group.
+        eff = effective_state(valid)
+        for inst in ("BN", "NF"):
+            sk, pk = f"{inst}_SCALP_STOP_RS", f"{inst}_SPREAD_PENALTY_RS"
+            if eff.get(sk) is not None and eff.get(pk) is not None and eff[sk] <= eff[pk]:
+                dropped = [k for k in (sk, pk) if k in valid]
+                for k in dropped:
+                    valid.pop(k, None)
+                print(f"Settings: stored {inst} stop is not above the spread penalty - dropped {dropped}, "
+                      f"using defaults for those; other overrides kept")
         try:
             validate_scalp_windows(effective_state(valid))
         except ValueError as e:
             print(f"Settings: stored Scalp Timing overrides invalid ({e}) — reverting that group to defaults")
             for k in _SCALP_TIMING_ATTRS:
                 valid.pop(k, None)
+            try:
+                validate_scalp_windows(effective_state(valid))
+            except ValueError as e2:
+                # still invalid after the group revert: never apply an invalid combination
+                print(f"Settings: still invalid after the group revert ({e2}) - ignoring ALL stored overrides")
+                valid.clear()
         cfg.set_runtime_overrides(valid)
         print(f"Settings: applied {len(valid)} stored overrides")
 

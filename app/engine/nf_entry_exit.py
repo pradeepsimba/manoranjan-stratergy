@@ -60,6 +60,11 @@ def _leader_qty_surge(leader_recent: Dict[str, List[Candle]]) -> Dict[str, bool]
 # 2026-09-23 — see bn_entry_exit.py's identical note.
 
 
+# (now, itm offset, expiry, iv, ce strike, pe strike, ce premium, pe premium) of the last display pricing.
+_display_cache: Optional[tuple] = None
+_DISPLAY_REFRESH_S = 0.0   # 0 = recompute the display pricing on EVERY evaluation (user decision 2026-12-23: every tick)
+
+
 def evaluate_entry(
     now: datetime,
     nf_recent_candles: List[Candle],
@@ -141,17 +146,27 @@ def evaluate_entry(
     if not cooldown_ok and (score_buy_ok or score_sell_ok) and weight_filter_ok:
         log_throttled("nf-cooldown", f"[cooldown] Signal skipped — {cooldown_remaining_s:.1f}s remaining")
 
+    # Performance (2026-12-23): DISPLAY-ONLY unless a signal is ready - see bn_entry_exit.evaluate_entry.
+    global _display_cache
     itm_iv: Optional[float] = None
     itm_ce_strike = itm_pe_strike = None
     itm_ce_premium = itm_pe_premium = None
-    itm_expiry = get_next_expiry(now)
-    if nf_close > 0:
-        T = time_to_expiry_years(now, itm_expiry)
-        itm_iv = estimate_iv(nf_closes_lookback)
-        itm_ce_strike = get_itm_strike(nf_close, "CE", cfg.NF_ITM_OFFSET_POINTS)
-        itm_pe_strike = get_itm_strike(nf_close, "PE", cfg.NF_ITM_OFFSET_POINTS)
-        itm_ce_premium = black_scholes(nf_close, itm_ce_strike, T, cfg.NF_RISK_FREE_RATE, itm_iv, "CE")["price"]
-        itm_pe_premium = black_scholes(nf_close, itm_pe_strike, T, cfg.NF_RISK_FREE_RATE, itm_iv, "PE")["price"]
+    cached = _display_cache
+    if (not (buy_ready or sell_ready) and nf_close > 0 and cached is not None
+            and 0.0 <= (now - cached[0]).total_seconds() < _DISPLAY_REFRESH_S
+            and cached[1] == cfg.NF_ITM_OFFSET_POINTS):
+        itm_expiry, itm_iv, itm_ce_strike, itm_pe_strike, itm_ce_premium, itm_pe_premium = cached[2:]
+    else:
+        itm_expiry = get_next_expiry(now)
+        if nf_close > 0:
+            T = time_to_expiry_years(now, itm_expiry)
+            itm_iv = estimate_iv(nf_closes_lookback)
+            itm_ce_strike = get_itm_strike(nf_close, "CE", cfg.NF_ITM_OFFSET_POINTS)
+            itm_pe_strike = get_itm_strike(nf_close, "PE", cfg.NF_ITM_OFFSET_POINTS)
+            itm_ce_premium = black_scholes(nf_close, itm_ce_strike, T, cfg.NF_RISK_FREE_RATE, itm_iv, "CE")["price"]
+            itm_pe_premium = black_scholes(nf_close, itm_pe_strike, T, cfg.NF_RISK_FREE_RATE, itm_iv, "PE")["price"]
+            _display_cache = (now, cfg.NF_ITM_OFFSET_POINTS, itm_expiry, itm_iv, itm_ce_strike, itm_pe_strike,
+                              itm_ce_premium, itm_pe_premium)
 
     signal: Optional[NFSignal] = None
     wobi_value: Optional[float] = None

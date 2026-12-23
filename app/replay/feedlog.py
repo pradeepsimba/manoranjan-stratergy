@@ -58,6 +58,8 @@ def iter_day(directory: str, day: str) -> Iterator[dict]:
         yield from iter_records(path)
 
 
+_DISK_EVENTS = ("recording_paused_disk_low", "recording_resumed")
+
 class FeedLogWriter:
     def __init__(self, directory: str, min_free_gb: float = 10.0, queue_max: int = 100_000,
                  flush_s: float = 2.0, now_fn: Callable[[], float] = time.time,
@@ -191,6 +193,11 @@ class FeedLogWriter:
         if ev is not None and ev[0] == "__roll__":
             self._close_file()
             self._day = None
+            return
+        if ev is not None and ev[0] in _DISK_EVENTS and self._f is None:
+            # Disk-guard notices are meaningless with no file open (after the end-of-session roll
+            # they would open a stray segment holding only this marker, and day_status would then
+            # see the real last segment as not ending cleanly).
             return
         day = datetime.fromtimestamp(r_ms / 1000, IST).strftime("%Y-%m-%d")
         if day != self._day or self._f is None:
@@ -332,6 +339,8 @@ def day_status(directory: str, day: str, min_lines: int = 100_000, latest_start:
                     last_ev = None
                     continue
                 ev, r = rec.get("ev"), rec.get("r", 0)
+                if ev in _DISK_EVENTS:       # informational only; must not count as a segment's last event
+                    continue
                 last_ev = ev
                 if rec.get("hdr"):
                     continue

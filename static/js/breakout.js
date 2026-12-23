@@ -417,7 +417,7 @@ function renderStockCandles(stockCandles, ids, cacheAsLive) {
   const bodyHtml = names.map(name => {
     const bars = reversedByName[name];   // newest first, like c.html
     const alertPts = alertPtsByKey[keyByStock[name]];
-    let row = `<tr data-stock="${name}"><td class="card-title">${name}</td>`;
+    let row = `<tr data-stock="${escHtml(name)}"><td class="card-title">${escHtml(name)}</td>`;
     for (let i = 0; i < maxBars; i++) {
       // Tick mark only ever on the Latest (i===0) column — "the current
       // candle just crossed its threshold", not every historical bar shown.
@@ -462,7 +462,7 @@ function renderSrLevels(srLevels, ids) {
     const d5  = (srLevels[name] || {}).m5  || {};
     const d15 = (srLevels[name] || {}).m15 || {};
     return `<tr>
-      <td class="card-title">${name}</td>
+      <td class="card-title">${escHtml(name)}</td>
       <td>${fmt(d5.supports)}</td><td>${fmt(d5.resistances)}</td>
       <td>${fmt(d15.supports)}</td><td>${fmt(d15.resistances)}</td>
     </tr>`;

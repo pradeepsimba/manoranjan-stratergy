@@ -60,6 +60,9 @@ services:
     # Runs as the host user so the bind-mounted ./data/feed is writable and its files belong to a normal user.
     user: "${RECORDER_UID:-1000}:${RECORDER_GID:-1000}"
     command: ["python", "-m", "app.replay.recorder"]
+    # The recorder drains its write queue for up to 15 s on SIGTERM; Docker's default 10 s would SIGKILL it
+    # mid-drain and leave a segment with no clean trailer (the day would then be rejected as "crashed").
+    stop_grace_period: 30s
     # The Dockerfile's HEALTHCHECK curls the web app's /healthz, which this container does not serve.
     healthcheck:
       disable: true

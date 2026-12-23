@@ -19,6 +19,7 @@ The cache is a pickle: {"day", "lines": [(r_ms, symbol, interval, snapshot, star
 """
 from __future__ import annotations
 
+import glob
 import os
 import pickle
 import time
@@ -59,7 +60,12 @@ def cache_is_current(cache_dir: str, feed_dir: str, day: str) -> bool:
         return False
     try:
         with open(_sig_path(cache_dir, day)) as f:
-            return [tuple(x) for x in json.load(f)] == source_signature(feed_dir, day)
+            d = json.load(f)
+        # Sidecar format: {"v": CACHE_VERSION, "src": [[file, size], ...]}; the original format was
+        # a bare list (= cache version 1). A cache from another version is stale (a version bump
+        # makes load_day_cache refuse it, so it has to be rebuilt, not reused).
+        ver, src = (d.get("v"), d.get("src")) if isinstance(d, dict) else (1, d)
+        return ver == CACHE_VERSION and [tuple(x) for x in src] == source_signature(feed_dir, day)
     except Exception:                                                      # noqa: BLE001
         return False
 
@@ -126,13 +132,30 @@ def build_day_cache(feed_dir: str, day: str, cache_dir: str, log=print) -> str:
             "settings": settings, "n_total": n_total}
     os.makedirs(cache_dir, exist_ok=True)
     path = cache_path(cache_dir, day)
+    # Stale temp files from a build that was killed earlier (every spawned worker has a new pid,
+    # so they would never be overwritten).
+    for old in glob.glob(os.path.join(cache_dir, f"day-{day}.*tmp*")):
+        try:
+            if time.time() - os.path.getmtime(old) < 3600:
+                continue                  # possibly another process's build in progress
+            os.remove(old)
+        except OSError:
+            pass
     tmp = path + f".tmp{os.getpid()}"
-    with open(tmp, "wb") as f:
-        pickle.dump(data, f, protocol=pickle.HIGHEST_PROTOCOL)
     import json
-    with open(_sig_path(cache_dir, day), "w") as f:
-        json.dump(sig, f)
-    os.replace(tmp, path)
+    try:
+        with open(tmp, "wb") as f:
+            pickle.dump(data, f, protocol=pickle.HIGHEST_PROTOCOL)
+        # Pickle first, sidecar second: a crash in between leaves a NEW pickle with an OLD
+        # sidecar (= "stale", rebuilt), never an old pickle that looks current.
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    sig_tmp = _sig_path(cache_dir, day) + f".tmp{os.getpid()}"
+    with open(sig_tmp, "w") as f:
+        json.dump({"v": CACHE_VERSION, "src": sig}, f)
+    os.replace(sig_tmp, _sig_path(cache_dir, day))
     log(f"day cache {day}: kept {len(lines):,} of {n_total:,} feed lines in {time.time() - t0:.0f}s -> {path}")
     return path
 

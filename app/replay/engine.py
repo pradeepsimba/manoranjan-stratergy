@@ -168,6 +168,14 @@ def reset_globals() -> None:
     from app.state import get_state
     get_state()._init()
     scalp_signals._vwap_cache.clear()
+    scalp_signals._closed_sums.clear()
+    from app.engine import bn_entry_exit, nf_entry_exit, bn_pricing, nf_pricing
+    from app import models
+    bn_entry_exit._display_cache = None
+    nf_entry_exit._display_cache = None
+    bn_pricing._IV_MEMO.clear()
+    nf_pricing._IV_MEMO.clear()
+    models._CLOSES_MEMO.clear()
     bn_breakout._sr_cache.clear()
     log_throttle._last_printed.clear()
     bn_trade._order_seq = itertools.count(1)

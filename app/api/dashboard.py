@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import math
 import uuid
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
@@ -621,7 +622,9 @@ async def start_backtest(req: BacktestRequest) -> Dict[str, Any]:
         # current-cfg-plus-overrides merge inline instead of calling the
         # shared builder settings.py's own save/reset/startup paths use).
         attr_overrides = settings.expand_changes(req.overrides or {}, bt_only=True)
-        settings.validate_scalp_windows(settings.effective_state(attr_overrides))
+        # a backtest ignores the live spread penalty (bt=False), so the live "stop must exceed the spread
+        # penalty" rule does not apply to its overrides
+        settings.validate_scalp_windows(settings.effective_state(attr_overrides), check_stop_vs_spread=False)
     except ValueError as e:
         raise HTTPException(400, f"overrides: {e}")
 
@@ -633,8 +636,8 @@ async def start_backtest(req: BacktestRequest) -> Dict[str, Any]:
     # instead of the dead attr_overrides.get(...) lookup that used to imply
     # otherwise.
     slippage = req.slippage_bps if req.slippage_bps is not None else cfg.SLIPPAGE_BPS
-    if slippage < 0:
-        raise HTTPException(400, "slippage_bps must be ≥ 0")
+    if not math.isfinite(slippage) or not 0 <= slippage <= 1000:
+        raise HTTPException(400, "slippage_bps must be a number between 0 and 1000")
 
     run_id = uuid.uuid4().hex[:12]
     await _db.create_backtest_run(

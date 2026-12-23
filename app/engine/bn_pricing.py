@@ -226,6 +226,9 @@ def black_scholes(S: float, K: float, T: float, r: float, sigma: float,
     return {"price": price, "delta": delta, "gamma": gamma, "theta": theta}
 
 
+_IV_MEMO: dict = {}
+
+
 def estimate_iv(closes: np.ndarray, manual_override: Optional[float] = None) -> float:
     """
     Realized-volatility IV proxy from 5m bar-close log-returns — used
@@ -242,6 +245,13 @@ def estimate_iv(closes: np.ndarray, manual_override: Optional[float] = None) -> 
     if tail.size < 4:
         return float(cfg.BN_IV_DEFAULT)
 
+    # Performance (2026-12-23): the input only changes when a 5m bar closes but this runs on every
+    # engine pass; an exact-input memo (bytes of the tail + the settings that shape the result).
+    memo_key = (tail.tobytes(), cfg.BN_IV_DEFAULT, cfg.BN_IV_MIN, cfg.BN_IV_MAX)
+    hit = _IV_MEMO.get(memo_key)
+    if hit is not None:
+        return hit
+
     log_returns = np.diff(np.log(tail))
     log_returns = log_returns[np.isfinite(log_returns)]
     if log_returns.size < 3:
@@ -249,4 +259,8 @@ def estimate_iv(closes: np.ndarray, manual_override: Optional[float] = None) -> 
 
     std_per_bar = float(np.std(log_returns, ddof=1))
     annual_vol = std_per_bar * math.sqrt(_BARS_PER_DAY * _TRADING_DAYS_PER_YEAR)
-    return max(cfg.BN_IV_MIN, min(cfg.BN_IV_MAX, annual_vol))
+    result = max(cfg.BN_IV_MIN, min(cfg.BN_IV_MAX, annual_vol))
+    if len(_IV_MEMO) >= 64:
+        _IV_MEMO.clear()
+    _IV_MEMO[memo_key] = result
+    return result

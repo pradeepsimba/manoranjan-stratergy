@@ -17,6 +17,11 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures as cf
+import glob
+import re
+import shutil
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from concurrent.futures.process import BrokenProcessPool
 import multiprocessing as mp
 import os
@@ -24,11 +29,14 @@ import signal
 import sys
 import time
 import traceback
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from app.replay import combos as combos_mod
 from app.replay import daydata, feedlog, history, store
 from app.replay.engine import ENGINE_VERSION
+
+IST = ZoneInfo("Asia/Kolkata")
+MIN_FREE_FOR_BUILD = 12 * 1024 ** 3      # the recorder pauses below 10 GB free; keep 2 GB of headroom
 
 
 def log(msg: str) -> None:
@@ -66,7 +74,8 @@ class Sweep:
         self.dsn = os.environ["POSTGRES_DSN"]
         self.feed_dir = os.environ.get("SWEEP_FEED_DIR", "/data/feed")
         self.cache_dir = os.environ.get("SWEEP_CACHE_DIR", "/data/replay-cache")
-        self.workers = max(1, int(os.environ.get("SWEEP_WORKERS", "3")))
+        self.workers_cfg = max(1, int(os.environ.get("SWEEP_WORKERS", "3")))
+        self.workers = self.workers_cfg
         self.combo_set = os.environ.get("SWEEP_COMBOS", "stage1")
         self.save_trades = os.environ.get("SWEEP_SAVE_TRADES", "1") != "0"
         self.idle_s = max(10, int(os.environ.get("SWEEP_IDLE_S", "300")))
@@ -78,10 +87,18 @@ class Sweep:
         self._complete_memo: Dict[str, Tuple[tuple, bool]] = {}      # day -> (file signature, complete?) : day_status decompresses the whole day
         self.ctx = mp.get_context("spawn")
 
-    def complete_days(self) -> List[str]:
+    def complete_days(self, by_id: Optional[dict] = None, done: Optional[set] = None) -> List[str]:
+        """Days with a full clean recording. With `by_id`/`done` given, days that have nothing pending are
+        skipped WITHOUT the (slow, whole-file decompression) day_status check."""
         out = []
+        now_ist = datetime.now(IST)
+        today = now_ist.strftime("%Y-%m-%d")
         for day in feedlog.list_days(self.feed_dir):
             if self.only_days and day not in self.only_days:
+                continue
+            if day == today and (now_ist.hour, now_ist.minute) < (15, 41):
+                continue                                    # still being recorded (the session_end marker is written at 15:40)
+            if by_id is not None and done is not None and all((cid, day) in done for cid in by_id):
                 continue
             sig = tuple(daydata.source_signature(self.feed_dir, day))
             memo = self._complete_memo.get(day)
@@ -127,7 +144,8 @@ class Sweep:
             done = await store.done_pairs(conn, ENGINE_VERSION)
         finally:
             await conn.close()
-        days = await asyncio.get_running_loop().run_in_executor(None, self.complete_days)
+        self._prune_cache()
+        days = await asyncio.get_running_loop().run_in_executor(None, self.complete_days, by_id, done)
         todo: Dict[str, List[str]] = {}
         for day in days:
             if self.failures.get(("__cache__", day), 0) >= 2:
@@ -138,23 +156,42 @@ class Sweep:
         if not todo:
             return False
         day = sorted(todo)[0]
-        await self.run_day(day, todo[day], by_id)
-        return True
+        self.workers = self.workers_cfg                    # a worker-death retry reduces this for ONE day only
+        return await self.run_day(day, todo[day], by_id)
 
-    async def run_day(self, day: str, pending: List[str], by_id: dict) -> None:
+    def _prune_cache(self) -> None:
+        """Delete day caches whose recording has been pruned away (they can no longer be rebuilt or extended)."""
+        try:
+            have = set(feedlog.list_days(self.feed_dir))
+            if not have:
+                return                    # an empty/unmounted feed dir must never wipe every cache
+            for f in glob.glob(os.path.join(self.cache_dir, "day-*")):
+                m = re.match(r"day-(\d{4}-\d{2}-\d{2})\.", os.path.basename(f))
+                if m and m.group(1) not in have:
+                    os.remove(f)
+        except OSError:
+            pass
+
+    async def run_day(self, day: str, pending: List[str], by_id: dict) -> bool:
+        """True if the pass did (or attempted) work; False to make the caller idle instead of retrying at once."""
         loop = asyncio.get_running_loop()
         log(f"day {day}: {len(pending)} runs pending")
         pool = cf.ProcessPoolExecutor(max_workers=self.workers, mp_context=self.ctx, initializer=_init_worker,
                                       max_tasks_per_child=1)
         try:
             if not daydata.cache_is_current(self.cache_dir, self.feed_dir, day):
+                free = shutil.disk_usage(self.cache_dir).free if os.path.isdir(self.cache_dir) else 1 << 60
+                if free < MIN_FREE_FOR_BUILD:
+                    # the recorder pauses (and the day is lost) below its own 10 GB guard: never eat into it
+                    log(f"day {day}: only {free / 1024 ** 3:.1f} GB free - not building the day cache now")
+                    return False
                 log(f"day {day}: building day cache")
                 try:
                     await loop.run_in_executor(pool, build_cache_task, self.feed_dir, day, self.cache_dir)
                 except Exception:                                                    # noqa: BLE001
                     self.failures[("__cache__", day)] = self.failures.get(("__cache__", day), 0) + 1
                     log(f"day {day}: cache build FAILED\n{traceback.format_exc()}")
-                    return
+                    return True
             ih = await history.load_index_history(self.dsn, day)
 
             async def one(cid: str):
@@ -173,6 +210,9 @@ class Sweep:
                 for coro in asyncio.as_completed(tasks):
                     cid, res, err = await coro
                     if err == "POOLBROKEN":
+                        if self.workers == 1:
+                            # already single-worker: the run itself kills its process, so count it (skipped after 2)
+                            self.failures[(cid, day)] = self.failures.get((cid, day), 0) + 1
                         # a worker died (likely out of memory): not this combination's fault. Retry the day with fewer workers.
                         if not pool_broken:
                             pool_broken.append(1)
@@ -196,6 +236,7 @@ class Sweep:
                 await conn.close()
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+        return True
 
 
 def main() -> int:

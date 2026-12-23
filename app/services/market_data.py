@@ -62,9 +62,22 @@ def _parse_ltp(n: dict) -> float:
     ltp_raw = str(n["ltp"])
     m = _LTP_PAT.search(ltp_raw)
     try:
-        return float(m.group(1)) if m else float(ltp_raw)
+        val = float(m.group(1)) if m else float(ltp_raw)
     except ValueError:
         return 0.0
+    # "inf"/"nan"/"1e999" parse as floats; a non-finite price must never reach the index/stock ltp.
+    return val if math.isfinite(val) else 0.0
+
+
+def _num(v, default: float = 0.0) -> float:
+    """float(v) for a tick field; a missing key gives `default`, anything unparseable gives NaN
+    (which the candle_ok check below rejects) instead of raising and losing the whole tick."""
+    if v is None:
+        return float("nan")
+    try:
+        return float(v)
+    except (TypeError, ValueError, OverflowError):
+        return float("nan")
 
 
 _WS_MAX_SIZE = 16 * 1024 * 1024   # 16 MiB receive buffer
@@ -563,9 +576,11 @@ class MarketDataService:
             return False
 
     def _process_tick(self, n: dict, direct: bool = False) -> None:
+        if not isinstance(n, dict):
+            return
         symbol    = n.get("stock_symbol", "")
         interval  = n.get("interval",     "")
-        if not symbol:
+        if not symbol or not isinstance(symbol, str) or not isinstance(interval, str):
             return
 
         # The direct channel is fresher than the websocket path (which lags by the feed's DB write
@@ -726,11 +741,11 @@ class MarketDataService:
 
         candle = Candle(
             start_time=n.get("start_time", ""),
-            open=float(n.get("open",   0)),
-            close=float(n.get("close", 0)),
-            high=float(n.get("high",   0)),
-            low=float(n.get("low",     0)),
-            volume=float(n.get("volume", 0)),
+            open=_num(n.get("open",   0)),
+            close=_num(n.get("close", 0)),
+            high=_num(n.get("high",   0)),
+            low=_num(n.get("low",     0)),
+            volume=_num(n.get("volume", 0)),
             last_qty=last_qty,
             buy_qty=buy_qty,
             sell_qty=sell_qty,
@@ -743,8 +758,9 @@ class MarketDataService:
         # overwrite the forming bar with zeros (or append a zero bar), feeding log(0)/NaN into the
         # IV estimate and VWAP - and, for an index tick, flip the synthetic-index latch below
         # permanently on a tick that carried no usable data.
-        candle_ok = bool(candle.start_time) and all(
-            math.isfinite(x) and x > 0 for x in (candle.open, candle.close, candle.high, candle.low))
+        candle_ok = (isinstance(candle.start_time, str) and bool(candle.start_time)
+                     and math.isfinite(candle.volume) and candle.volume >= 0
+                     and all(math.isfinite(x) and x > 0 for x in (candle.open, candle.close, candle.high, candle.low)))
 
         if candle_ok and direct and interval == "5m":
             # An index whose latch is still synthetic holds a bar built from the constituent stocks' % moves
