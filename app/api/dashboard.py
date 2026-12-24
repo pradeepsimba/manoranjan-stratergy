@@ -476,6 +476,8 @@ async def reset_funds() -> Dict[str, Any]:
     st = get_state()
     if st.active_trade is not None or st.active_trade_nf is not None:
         raise HTTPException(400, "Exit the active trade(s) before resetting funds.")
+    if st.pending_entry is not None or st.pending_entry_nf is not None:
+        raise HTTPException(400, "An entry is being filled; try again in a moment.")
     st.funds = cfg.BN_STARTING_FUNDS
     st.daily_pnl = 0.0
     try:

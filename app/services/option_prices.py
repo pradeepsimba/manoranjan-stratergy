@@ -52,4 +52,8 @@ def exit_mark(trade) -> Optional[float]:
     real = live_option_premium(trade.option_symbol)
     if real is not None:
         return real
-    return trade.current_premium if trade.current_premium > 0 else trade.entry_premium
+    if trade.current_premium > 0:
+        return trade.current_premium
+    # entry_premium already contains the +spread penalty, while target/stop are compared with the RAW
+    # mark: holding at the padded value would sit exactly on entry and could never reach either level.
+    return max(0.0, trade.entry_premium - (getattr(trade, "spread_penalty", 0.0) or 0.0))
