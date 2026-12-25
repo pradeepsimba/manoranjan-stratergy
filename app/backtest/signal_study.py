@@ -98,10 +98,12 @@ async def run_bn_leader_consensus_study(
     is passed explicitly — this default now matches that bound instead of
     bypassing it).
     """
+    from_iso = "2000-01-01T00:00:00"
     if days_back is not None:
-        from_iso = (datetime.now(IST) - timedelta(days=days_back)).isoformat()
-    else:
-        from_iso = "2000-01-01T00:00:00"
+        try:
+            from_iso = (datetime.now(IST) - timedelta(days=days_back)).isoformat()
+        except OverflowError:
+            pass  # more days than a date can hold: scan the whole archive
     index_bars = await db.get_bn_index_bars(from_iso, "2100-01-01T00:00:00")
     if len(index_bars) < 2:
         return {
@@ -145,10 +147,10 @@ async def run_bn_leader_consensus_study(
 
     for i in range(len(index_bars) - 1):
         bar, next_bar = index_bars[i], index_bars[i + 1]
-        # Same-day only — an overnight gap into next_bar isn't a genuine
-        # intraday "next candle" relationship (matches the real backtest's
-        # own intraday-only, fresh-day-boundary convention).
-        if bar.start_time[:10] != next_bar.start_time[:10]:
+        # Only the very next 5m bar counts as T+1: an overnight gap, or bars
+        # missing from the recording (mid-day restart), is not "the next candle".
+        if (datetime.fromisoformat(next_bar.start_time[:19])
+                - datetime.fromisoformat(bar.start_time[:19])) != timedelta(minutes=5):
             continue
         bars_scanned += 1
         leaders_now = leader_by_time.get(bar.start_time)

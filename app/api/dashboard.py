@@ -154,16 +154,18 @@ async def import_settings_csv(file: UploadFile = File(...)) -> Dict[str, Any]:
     except UnicodeDecodeError:
         raise HTTPException(400, "CSV file must be UTF-8 encoded")
 
-    reader = csv.DictReader(io.StringIO(text))
-    if not reader.fieldnames or "key" not in reader.fieldnames or "value" not in reader.fieldnames:
-        raise HTTPException(400, "CSV must have \"key\" and \"value\" column headers")
-
     changes: Dict[str, Any] = {}
-    for row in reader:
-        key = (row.get("key") or "").strip()
-        if not key:
-            continue
-        changes[key] = row.get("value", "")
+    try:
+        reader = csv.DictReader(io.StringIO(text))
+        if not reader.fieldnames or "key" not in reader.fieldnames or "value" not in reader.fieldnames:
+            raise HTTPException(400, "CSV must have \"key\" and \"value\" column headers")
+        for row in reader:
+            key = (row.get("key") or "").strip()
+            if not key:
+                continue
+            changes[key] = row.get("value", "")
+    except csv.Error as e:
+        raise HTTPException(400, f"CSV could not be read: {e}")
     if not changes:
         raise HTTPException(400, "No settings rows found in CSV")
 
@@ -536,6 +538,8 @@ async def stock_candles_for_date(instrument: str, for_date: date) -> Dict[str, A
     """
     if instrument not in ("bn", "nf"):
         raise HTTPException(400, "instrument must be 'bn' or 'nf'")
+    if for_date == date.max:   # the fetch below asks for [for_date, for_date + 1 day)
+        raise HTTPException(400, "for_date is out of range")
     if _db is None:
         raise HTTPException(503, "Database not ready")
 

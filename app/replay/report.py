@@ -30,9 +30,9 @@ async def build(dsn: str, since: str | None) -> str:
             q += " AND d.day >= $2"
             args.append(date.fromisoformat(since))
         rows = await c.fetch(q, *args)
-        err_rows = await c.fetchval("SELECT count(*) FROM sweep_day WHERE engine_version = $1 AND n_errors > 0", ENGINE_VERSION)
         current = {combos_mod.combo_id(x) for x in combos_mod.COMBO_SETS[os.environ.get("SWEEP_COMBOS", "stage1")]}
         rows = [r for r in rows if r["combo_id"] in current]        # retired / test combinations are not ranked
+        err_rows = sum(1 for r in rows if r["n_errors"] > 0)        # current combos and `since`; includes days not yet common
     finally:
         await c.close()
     if not rows:

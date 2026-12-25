@@ -115,11 +115,9 @@ def evaluate_entry(
        5m-bar typical-price VWAP, not tick-level — see scalp_signals.py's
        module docstring for why).
     2. Fires BUY when score >= +BN_SCALP_SCORE_THRESHOLD, SELL when score
-       <= -BN_SCALP_SCORE_THRESHOLD, AND the 2 heaviest-weighted basket legs
-       both deviate in that same direction (top2_direction_ok) — mirrors
-       the strategy spec's "top 2 (Reliance & HDFC) moving in the same
-       direction" confirmation, generalized to whichever 2 legs are
-       heaviest in THIS basket.
+       <= -BN_SCALP_SCORE_THRESHOLD, AND the basket legs deviating in that
+       same direction carry at least BN_SCALP_AGREEING_WEIGHT_MIN of weight
+       (top2_direction_ok is only recorded, no longer a gate).
     3. Deep-ITM strike off the just-closed close (bn_pricing.get_itm_strike,
        BN_ITM_OFFSET_POINTS).
     4. W-OBI execution filter (app.engine.wobi) on that option's own
@@ -334,7 +332,7 @@ def evaluate_entry(
                                                  (now - last_exit_time).total_seconds()) * 1000.0,
         market_open=True,
         itm_strike=itm_ce_strike if reading.score >= 0 else itm_pe_strike,
-        itm_premium=itm_ce_premium,   # kept for the (currently unused) Entry Loop Monitor UI
+        itm_premium=itm_ce_premium if reading.score >= 0 else itm_pe_premium,   # same side as itm_strike
         itm_iv=itm_iv,
         itm_ce_premium=itm_ce_premium,
         itm_pe_premium=itm_pe_premium,

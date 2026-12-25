@@ -65,7 +65,8 @@ def cache_is_current(cache_dir: str, feed_dir: str, day: str) -> bool:
         # a bare list (= cache version 1). A cache from another version is stale (a version bump
         # makes load_day_cache refuse it, so it has to be rebuilt, not reused).
         ver, src = (d.get("v"), d.get("src")) if isinstance(d, dict) else (1, d)
-        return ver == CACHE_VERSION and [tuple(x) for x in src] == source_signature(feed_dir, day)
+        return ver == CACHE_VERSION and [tuple(x) for x in src] == source_signature(feed_dir, day) \
+            and d.get("u") == sorted(_universe_symbols())   # built for another stock list = lines are missing
     except Exception:                                                      # noqa: BLE001
         return False
 
@@ -154,7 +155,7 @@ def build_day_cache(feed_dir: str, day: str, cache_dir: str, log=print) -> str:
             os.remove(tmp)
     sig_tmp = _sig_path(cache_dir, day) + f".tmp{os.getpid()}"
     with open(sig_tmp, "w") as f:
-        json.dump({"v": CACHE_VERSION, "src": sig}, f)
+        json.dump({"v": CACHE_VERSION, "src": sig, "u": sorted(universe)}, f)
     os.replace(sig_tmp, _sig_path(cache_dir, day))
     log(f"day cache {day}: kept {len(lines):,} of {n_total:,} feed lines in {time.time() - t0:.0f}s -> {path}")
     return path

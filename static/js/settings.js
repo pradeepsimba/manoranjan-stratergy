@@ -6,15 +6,24 @@
 
 let specData = null;
 let edits = {};
+let sending = {};   // {key: value} of the save now in flight
+let resetting = {}; // {key: true} while a per-key reset is in flight
+let writes = 0;     // save/reset/import replies applied
 
 const wrap = document.getElementById('settings-wrap');
 
 // ── Fetch + render ─────────────────────────────────────────────────────────────
 
 function loadSettings() {
+  const seen = writes;
   fetch('/api/settings')
-    .then(r => r.json())
-    .then(d => { specData = d; edits = {}; render(); })
+    .then(async r => {
+      const d = await r.json();
+      if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : r.statusText);
+      // A write was answered meanwhile, so this reply may hold the old values.
+      if (seen !== writes) return loadSettings();
+      specData = d; edits = {}; render();
+    })
     .catch(e => _settingsToast('Failed to load settings: ' + e.message, false));
 }
 
@@ -207,7 +216,9 @@ function onEdit(e) {
   const s   = findSetting(key);
   if (!s) return;
   const val = readControl(e.target, s);
-  if (val === null || val === s.value || String(val) === String(s.value)) {
+  // While a key is being saved or reset, s.value is still the OLD value: putting it back is a real edit.
+  if (val === null || (!(key in sending) && !(key in resetting)
+      && (val === s.value || String(val) === String(s.value)))) {
     delete edits[key];
   } else {
     edits[key] = val;
@@ -237,10 +248,10 @@ function updateSaveBar() {
 // (`edits = keepEdits || {}`) silently discarded any edit the user made to a
 // DIFFERENT key, or a newer edit to the SAME key, during the in-flight
 // request, with no warning — a real data-loss risk given these are live
-// trading risk parameters. For a save, a submitted key is only cleared if its
-// live value still matches what was actually sent (`submittedValues`) — if
-// the user changed it again mid-flight, that newer edit survives instead of
-// being silently wiped back to whatever was just saved.
+// trading risk parameters. For a save or a per-key reset, a key is only
+// cleared if its live value still matches the edit at send time
+// (`submittedValues`) — if the user changed it again mid-flight, that newer
+// edit survives instead of being silently wiped by the reply.
 function submitSettings(method, url, body, okMsg, failLabel, keepMode, submittedValues) {
   return fetch(url, {
     method,
@@ -251,6 +262,7 @@ function submitSettings(method, url, body, okMsg, failLabel, keepMode, submitted
       const d = await r.json();
       if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : r.statusText);
       specData = d;
+      writes++;
       if (keepMode === 'all') {
         edits = {};
       } else {
@@ -270,16 +282,33 @@ function saveChanges() {
   if (!keys.length) return;
   const btn = document.getElementById('btn-save');
   btn.disabled = true;
+  sending = changes;
   submitSettings('PUT', '/api/settings', { changes },
                  'Settings saved — applied live', 'Save failed', keys, changes)
-    .finally(() => { btn.disabled = false; });
+    .finally(() => {
+      btn.disabled = false;
+      sending = {};
+      dropUnchanged(keys);   // e.g. a failed save
+    });
+}
+
+// Drop pending edits that match what the server holds now, unless still in flight.
+function dropUnchanged(keys) {
+  const same = keys.filter(k => k in edits && !(k in sending) && !(k in resetting)
+    && String(edits[k]) === String((findSetting(k) || {}).value));
+  if (same.length) { same.forEach(k => delete edits[k]); render(); }
 }
 
 function discardChanges() { loadSettings(); }
 
 function resetKeys(keys) {
+  keys.forEach(k => { resetting[k] = true; });
   submitSettings('POST', '/api/settings/reset', { keys },
-                 'Reset to default', 'Reset failed', keys);
+                 'Reset to default', 'Reset failed', keys, { ...edits })
+    .finally(() => {
+      keys.forEach(k => delete resetting[k]);
+      dropUnchanged(keys);
+    });
 }
 
 function resetAll() {
@@ -315,6 +344,7 @@ function importSettingsCsv(input) {
       const d = await r.json();
       if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : r.statusText);
       specData = d;
+      writes++;
       // A CSV import can touch any number of settings at once — clear every
       // pending unsaved edit rather than trying to reconcile key-by-key
       // (same 'all' semantics resetAll already uses above), since the

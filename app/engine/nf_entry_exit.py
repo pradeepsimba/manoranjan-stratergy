@@ -229,7 +229,7 @@ def evaluate_entry(
                                                  (now - last_exit_time).total_seconds()) * 1000.0,
         market_open=True,
         itm_strike=itm_ce_strike if reading.score >= 0 else itm_pe_strike,
-        itm_premium=itm_ce_premium,
+        itm_premium=itm_ce_premium if reading.score >= 0 else itm_pe_premium,   # same side as itm_strike
         itm_iv=itm_iv,
         itm_ce_premium=itm_ce_premium,
         itm_pe_premium=itm_pe_premium,

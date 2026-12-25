@@ -54,7 +54,7 @@ let _consensusRequired = { BankNifty: 4, 'Nifty 50': 8 };
 
 function _refreshAlertThresholds() {
   fetch('/api/settings')
-    .then(r => r.json())
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(d => {
       const flat = (d.groups || []).flatMap(g => g.settings);
       const next = {};

@@ -14,6 +14,7 @@ Timing orchestrator — drives the Bank Nifty options paper-trading session:
 
 import asyncio
 import copy
+import functools
 import json
 import math
 import time
@@ -84,6 +85,21 @@ _STOCK_TABLE_BARS   = 50   # bars per stock sent for the live candle table (clie
 _NUM_SIGNAL_CANDLES = 3    # c.html's default `numCandles` for updateGlobalSignal
 _SR_15M_REFRESH_S   = 300  # c.html's own findSupportResistance runs infrequently too
 
+# How long stop() waits for an entry/exit write, inside Docker's 10 s stop grace period.
+_STOP_WRITE_WAIT_S = 3.0
+
+
+def _tracked_write(fn):
+    """Counts the trade writes (and the end-of-day run) in flight, so stop() can let them finish first."""
+    @functools.wraps(fn)
+    async def wrapper(self, *args, **kwargs):
+        self._writes_in_flight += 1
+        try:
+            return await fn(self, *args, **kwargs)
+        finally:
+            self._writes_in_flight -= 1
+    return wrapper
+
 
 def _dumps_chunked(payload: dict) -> str:
     """Same text as json.dumps(payload, default=str), produced in small pieces: the two big per-stock candle
@@ -105,6 +121,7 @@ class SchedulerService:
     _nf_sym_memo = None
     _bn_ladder_memo = None
     _nf_ladder_memo = None
+    _writes_in_flight = 0   # see _tracked_write
 
     def __init__(
         self,
@@ -183,6 +200,14 @@ class SchedulerService:
         ]
 
     async def stop(self) -> None:
+        # Cancelling a task during an entry/exit write loses that write. No await between the
+        # last check and cancel(), so no new write can start in between.
+        deadline = time.monotonic() + _STOP_WRITE_WAIT_S
+        while self._writes_in_flight and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        if self._writes_in_flight:
+            print(f"CRITICAL: stopping with {self._writes_in_flight} trade/EOD write(s) unfinished "
+                  f"after {_STOP_WRITE_WAIT_S}s")
         for t in self._tasks:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -293,6 +318,7 @@ class SchedulerService:
         except Exception as e:
             print(f"Funds persist failed: {e}")
 
+    @_tracked_write
     async def _persist_closed_exit(self, closed, label: str) -> None:
         """
         Persists a just-closed trade's exit row + funds, with a short bounded
@@ -366,6 +392,7 @@ class SchedulerService:
                   f"order_id={closed.order_id} — positions row NOT updated, "
                   f"funds NOT persisted for this exit: {last_exc}")
 
+    @_tracked_write
     async def _persist_new_position(self, trade, instrument: str, label: str) -> bool:
         """
         Persists a freshly-opened trade's entry row, with the same short
@@ -1359,6 +1386,25 @@ class SchedulerService:
         )
 
     async def _run_eod(self) -> None:
+        await self._close_day()
+        # Outside _close_day on purpose: this writes nothing, so stop() may cancel it at once.
+        # Re-fetch each stock's history right away (2026-09-16, explicit user
+        # decision) instead of leaving st.candles_5m empty until the next
+        # 09:15 WAIT_ZONE reload — the vendor DOES fully archive multi-day
+        # history for individual stocks (unlike either index — see the note
+        # in _close_day), so the Stock Candles panel can keep showing today's
+        # real data through the closed session instead of "N/A" on every row
+        # but the index. _load_all_historical REPLACES (not just clears) every
+        # token's candle list, so a failed fetch here just leaves today's
+        # already-good data in place rather than blanking it — see its own
+        # per-block error handling.
+        try:
+            await self._load_all_historical()
+        except Exception as e:
+            print(f"EOD stock-history refresh error: {e}")
+
+    @_tracked_write   # stop() must not cancel between the square-off and the index-bar/daily-stats saves
+    async def _close_day(self) -> None:
         st = get_state()
 
         # Same combined-instrument guard as the mid-session-restart call site
@@ -1560,20 +1606,6 @@ class SchedulerService:
         # (deliberately preserved across days — see _seed_synthetic_anchor).
         st.bn_index_ltp = 0.0
         st.nf_index_ltp = 0.0
-        # Re-fetch each stock's history right away (2026-09-16, explicit user
-        # decision) instead of leaving st.candles_5m empty until the next
-        # 09:15 WAIT_ZONE reload — the vendor DOES fully archive multi-day
-        # history for individual stocks (unlike either index — see the note
-        # below), so the Stock Candles panel can keep showing today's real
-        # data through the closed session instead of "N/A" on every row but
-        # the index. _load_all_historical REPLACES (not just clears) every
-        # token's candle list, so a failed fetch here just leaves today's
-        # already-good data in place rather than blanking it — see its own
-        # per-block error handling.
-        try:
-            await self._load_all_historical()
-        except Exception as e:
-            print(f"EOD stock-history refresh error: {e}")
         # bn_index_candles_5m/nf_index_candles_5m are intentionally NOT
         # cleared here — see _load_all_historical: this market-data server
         # has no historical ARCHIVE for either index (confirmed empirically —
@@ -1593,7 +1625,7 @@ class SchedulerService:
         server) and merges TODAY's BankNifty bars into whatever's already
         accumulated in bn_index_candles_5m from prior live sessions — the
         BankNifty history fetch itself only ever returns today (see the note
-        in _run_eod), so this is a same-day upsert, never a multi-day load.
+        in _close_day), so this is a same-day upsert, never a multi-day load.
         """
         st = get_state()
         try:

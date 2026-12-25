@@ -45,6 +45,7 @@ class DirectFeedClient:
         self._last_msg = 0.0           # time.monotonic() of the last line received (tick OR heartbeat)
         self._last_tick = 0.0          # time.monotonic() of the last real LIVE tick (not a heartbeat or snapshot)
         self._last_tick_by_symbol: dict = {}   # symbol -> time.monotonic() of its last live tick
+        self._live_keys: set = set()   # (symbol, interval) that got a live line on this connection
         self.connected = False
         self.ticks_received = 0
 
@@ -76,6 +77,19 @@ class DirectFeedClient:
         index lines on the new connection, exactly as at the first connect. `ticks_received` is kept (diagnostics)."""
         self._last_tick = 0.0
         self._last_tick_by_symbol.clear()
+        self._live_keys.clear()
+
+    def _stale_snapshot(self, msg: dict) -> bool:
+        """True for a snapshot line that follows a live line of the same (symbol, interval). The server arms the
+        subscription before it builds the snapshot, so such a line can be older than the live one already sent; it
+        put the LTP and forming bar back and counted as a new index tick (fixed 2026-12-24)."""
+        key = (msg.get("stock_symbol"), msg.get("interval"))
+        if msg.get("snapshot"):
+            return key in self._live_keys
+        # A line still in flight for a just-dropped symbol must not mark it: its re-subscribe snapshot would be skipped.
+        if key[0] in self._symbols:
+            self._live_keys.add(key)
+        return False
 
     def set_symbols(self, symbols: Iterable[str]) -> None:
         """Replace the subscription. Takes effect on the open connection immediately (no reconnect),
@@ -84,6 +98,8 @@ class DirectFeedClient:
         if new == self._symbols:
             return
         self._symbols = new
+        # A dropped symbol gets a fresh snapshot if it is subscribed again, and that one must be applied.
+        self._live_keys = {k for k in self._live_keys if k[0] in new}
         if self._writer is not None and self.connected:
             try:
                 self._send(self._subscribe_msg())
@@ -104,7 +120,7 @@ class DirectFeedClient:
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
-                print(f"Direct feed: connection error: {e!r}")
+                print(f"Direct feed: connection error: {self._error_text(e)}")
                 # Same rule on the error path (audited 2026-12-10): a long, healthy session that ends in a reset
                 # (ConnectionResetError from readline) used to keep the grown backoff, so the next reconnect
                 # after a feeder restart waited up to 10 s instead of 1 s.
@@ -117,6 +133,9 @@ class DirectFeedClient:
             backoff = min(backoff * 2, _MAX_BACKOFF_S)
 
     # ── internals ─────────────────────────────────────────────────────────────
+
+    def _error_text(self, e: Exception) -> str:
+        return repr(e)
 
     def _subscribe_msg(self) -> dict:
         return {"subscribe": sorted(self._symbols), "intervals": self._intervals}
@@ -169,7 +188,8 @@ class DirectFeedClient:
                     if sym:
                         self._last_tick_by_symbol[sym] = self._last_tick
                 try:
-                    self._on_tick(msg)
+                    if not self._stale_snapshot(msg):
+                        self._on_tick(msg)
                 except Exception as e:  # noqa: BLE001 - one bad tick must not drop the connection
                     print(f"Direct feed: tick handler error: {e!r}")
                 batch += 1
@@ -228,6 +248,10 @@ class WebSocketFeedClient(DirectFeedClient):
         self._shown = safe_addr(url)     # what the log lines print: never the userinfo / query of the URL
         self._ssl = ssl_context
         self._pending_sends: set = set()
+
+    def _error_text(self, e: Exception) -> str:
+        # websockets' InvalidURI (e.g. a username without a password) repeats the whole URL in its text
+        return repr(e).replace(repr(self._url)[1:-1], self._shown)     # [1:-1]: the URL as repr() escapes it
 
     def _send(self, msg: dict) -> None:
         # set_symbols() calls this synchronously while connected; schedule the frame on the loop.
@@ -305,7 +329,8 @@ class WebSocketFeedClient(DirectFeedClient):
                         if sym:
                             self._last_tick_by_symbol[sym] = self._last_tick
                     try:
-                        self._on_tick(msg)
+                        if not self._stale_snapshot(msg):
+                            self._on_tick(msg)
                     except Exception as e:  # noqa: BLE001 - one bad tick must not drop the connection
                         print(f"Web feed: tick handler error: {e!r}")
                     batch += 1

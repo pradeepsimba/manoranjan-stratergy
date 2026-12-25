@@ -448,6 +448,7 @@ class MarketDataService:
             ping_timeout=30,
             open_timeout=15,
             max_size=_WS_MAX_SIZE,
+            close_timeout=2,   # as direct_feed: the 10 s default outlasted stop()'s wait, losing the EOD saves
         ) as ws:
             self._conn_status[conn_idx] = "Connected"
             self._refresh_ws_status()

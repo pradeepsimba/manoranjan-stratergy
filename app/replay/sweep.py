@@ -76,7 +76,8 @@ class Sweep:
         self.cache_dir = os.environ.get("SWEEP_CACHE_DIR", "/data/replay-cache")
         self.workers_cfg = max(1, int(os.environ.get("SWEEP_WORKERS", "3")))
         self.workers = self.workers_cfg
-        self.combo_set = os.environ.get("SWEEP_COMBOS", "stage1")
+        self._workers_day: Optional[str] = None            # the day the current (possibly reduced) worker count belongs to
+        self.combo_set =os.environ.get("SWEEP_COMBOS", "stage1")
         self.save_trades = os.environ.get("SWEEP_SAVE_TRADES", "1") != "0"
         self.idle_s = max(10, int(os.environ.get("SWEEP_IDLE_S", "300")))
         self.exact = os.environ.get("SWEEP_EXACT", "0") == "1"
@@ -155,9 +156,23 @@ class Sweep:
                 todo[day] = pend
         if not todo:
             return False
-        day = sorted(todo)[0]
-        self.workers = self.workers_cfg                    # a worker-death retry reduces this for ONE day only
+        # skip days whose cache cannot be built for lack of disk: they must not block newer, already cached days
+        order = sorted(todo)
+        day = next((d for d in order if not self._disk_blocks(d)), None)
+        if day != order[0]:
+            log(f"day {order[0]}: not enough free disk to build the day cache - skipping it for now")
+        if day is None:
+            return False
+        if day != self._workers_day:                       # a worker-death retry reduces the count for ONE day only
+            self.workers, self._workers_day = self.workers_cfg, day
         return await self.run_day(day, todo[day], by_id)
+
+    def _disk_blocks(self, day: str) -> bool:
+        """True if `day` needs a cache build and there is not enough free disk for one."""
+        if daydata.cache_is_current(self.cache_dir, self.feed_dir, day):
+            return False
+        free = shutil.disk_usage(self.cache_dir).free if os.path.isdir(self.cache_dir) else 1 << 60
+        return free < MIN_FREE_FOR_BUILD
 
     def _prune_cache(self) -> None:
         """Delete day caches whose recording has been pruned away (they can no longer be rebuilt or extended)."""
@@ -203,21 +218,19 @@ class Sweep:
                 except Exception:                                                    # noqa: BLE001
                     return cid, None, traceback.format_exc()
 
-            pool_broken: list = []
+            broken: set = set()                               # runs lost because a worker process died
+            single = self.workers == 1
             tasks = [asyncio.ensure_future(one(cid)) for cid in pending]
             conn = await store.connect(self.dsn)
             try:
                 for coro in asyncio.as_completed(tasks):
                     cid, res, err = await coro
                     if err == "POOLBROKEN":
-                        if self.workers == 1:
-                            # already single-worker: the run itself kills its process, so count it (skipped after 2)
-                            self.failures[(cid, day)] = self.failures.get((cid, day), 0) + 1
                         # a worker died (likely out of memory): not this combination's fault. Retry the day with fewer workers.
-                        if not pool_broken:
-                            pool_broken.append(1)
+                        if not broken:
                             self.workers = max(1, self.workers - 1)
                             log(f"day {day}: a worker process died (memory?) - retrying with {self.workers} worker(s)")
+                        broken.add(cid)
                         continue
                     if err is not None:
                         self.failures[(cid, day)] = self.failures.get((cid, day), 0) + 1
@@ -230,6 +243,11 @@ class Sweep:
                         f"({res['stats']['wall_s']:.0f}s{', ENGINE ERRORS' if res['errors'] else ''})")
                     if self.stop:
                         break
+                if single and broken:
+                    # One worker runs in submission order, so the FIRST lost run is the one that kills its process;
+                    # the others only lost the pool. Count just that one (skipped after 2).
+                    cid = min(broken, key=pending.index)
+                    self.failures[(cid, day)] = self.failures.get((cid, day), 0) + 1
             finally:
                 for t in tasks:
                     t.cancel()

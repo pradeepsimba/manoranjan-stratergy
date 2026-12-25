@@ -193,6 +193,8 @@ class FeedLogWriter:
         if ev is not None and ev[0] == "__roll__":
             self._close_file()
             self._day = None
+            # The next session is a new recording: its session_end must not report this one's drops (day_status rejects them).
+            self.dropped_queue = self.dropped_disk = 0
             return
         if ev is not None and ev[0] in _DISK_EVENTS and self._f is None:
             # Disk-guard notices are meaningless with no file open (after the end-of-session roll

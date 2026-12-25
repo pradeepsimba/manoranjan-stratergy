@@ -214,6 +214,11 @@ def _build_result(data: list, intervals: List[str]) -> Dict[str, Dict[str, List[
         try:
             result[symbol] = {}
             for iv in intervals:
+                # A per-interval server error arrives as HTTP 200 with empty data: leave the interval
+                # out, so it does not replace a good buffer (2026-12-24).
+                if node.get(f"{iv} error"):
+                    print(f"Historical fetch: server error for {symbol}/{iv}: {node[f'{iv} error']}")
+                    continue
                 raw = node.get(f"{iv} data", [])
                 if isinstance(raw, list):
                     result[symbol][iv] = _parse_candles(raw)
@@ -298,7 +303,7 @@ async def fetch_indicator_history(
         return {}
     data = await _fetch_all(stocks, [interval], from_date, to_date,
                             update_api_status=update_api_status)
-    return {tok: node.get(interval, []) for tok, node in data.items()}
+    return {tok: node[interval] for tok, node in data.items() if interval in node}
 
 
 async def fetch_candles_for_date(

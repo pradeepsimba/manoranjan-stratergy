@@ -81,6 +81,7 @@ function setStockBarsCount(val) {
 const _dateFilterActive = { bn: null, nf: null };      // null | "YYYY-MM-DD"
 let _lastHistoricalCandlesBn = null;
 let _lastHistoricalCandlesNf = null;
+const _dateRequest = { bn: 0, nf: 0 };   // bumped by every pick / "Live": only the newest response may paint
 
 function isDateFilterActive(panel) {
   return !!_dateFilterActive[panel];
@@ -104,10 +105,12 @@ function loadStockCandlesForDate(dateStr, ids) {
   const panel = ids.panel;
   const statusEl = document.getElementById(ids.dateStatus);
   if (statusEl) statusEl.textContent = `Loading ${dateStr}…`;
+  const request = ++_dateRequest[panel];
 
   fetch(`/api/stock-candles/${panel}?for_date=${encodeURIComponent(dateStr)}`)
     .then(r => r.json().then(body => ({ ok: r.ok, body })))
     .then(({ ok, body }) => {
+      if (request !== _dateRequest[panel]) return;
       if (!ok) {
         if (statusEl) statusEl.textContent = `Error: ${body.detail || 'request failed'}`;
         return;
@@ -123,13 +126,14 @@ function loadStockCandlesForDate(dateStr, ids) {
       }
       renderStockCandles(body.stockCandles || {}, ids, false);
     })
-    .catch(e => { if (statusEl) statusEl.textContent = `Error: ${e.message}`; });
+    .catch(e => { if (request === _dateRequest[panel] && statusEl) statusEl.textContent = `Error: ${e.message}`; });
 }
 
 function clearStockDateFilter(ids) {
   ids = ids || STOCK_IDS_BN;
   const panel = ids.panel;
   _dateFilterActive[panel] = null;
+  _dateRequest[panel]++;
   const liveBtn = document.getElementById(ids.dateLiveBtn);
   if (liveBtn) liveBtn.style.display = 'none';
   const statusEl = document.getElementById(ids.dateStatus);
@@ -306,7 +310,16 @@ function renderStockCandles(stockCandles, ids, cacheAsLive) {
   // Merge (not replace) — this fn is called once per instrument, and a
   // stock shared between BN and NF should stay tracked either way.
   _lastStockOrder = Array.from(new Set(_lastStockOrder.concat(names)));
-  const fullBars = Math.max(0, ...names.map(n => (stockCandles[n] || []).length));
+  // A picked date is lined up by bar time, not position: a stock or the self-recorded index row can lack
+  // bars (the app was down), which used to slide older values under newer column times. Live view: unchanged.
+  const timeKey = b => String(b.startTime).substring(0, 16);
+  let dayColumns = null;   // picked date only: one bar per distinct time, newest first
+  if (cacheAsLive === false) {
+    const byTime = new Map();
+    names.forEach(n => (stockCandles[n] || []).forEach(b => byTime.set(timeKey(b), b)));
+    dayColumns = Array.from(byTime.keys()).sort().reverse().map(k => byTime.get(k));
+  }
+  const fullBars = dayColumns ? dayColumns.length : Math.max(0, ...names.map(n => (stockCandles[n] || []).length));
   // Clamped to the "Last N bars" selector — the server sends up to 15 (see
   // scheduler.py's _STOCK_TABLE_BARS), this is purely a client-side view trim.
   // A date-picker historical render (cacheAsLive === false) shows the full
@@ -316,7 +329,12 @@ function renderStockCandles(stockCandles, ids, cacheAsLive) {
   // Newest-first per stock, computed once and reused for both the header's
   // per-column green/red tally and the body rows below.
   const reversedByName = {};
-  names.forEach(n => { reversedByName[n] = (stockCandles[n] || []).slice().reverse(); });
+  names.forEach(n => {
+    const bars = stockCandles[n] || [];
+    if (!dayColumns) { reversedByName[n] = bars.slice().reverse(); return; }
+    const own = new Map(bars.map(b => [timeKey(b), b]));
+    reversedByName[n] = dayColumns.map(c => own.get(timeKey(c)));   // undefined -> N/A cell
+  });
 
   // Per-column green/red count across every stock (index row included) —
   // "how many stocks closed up/down on THIS bar", shown under each time
@@ -338,7 +356,7 @@ function renderStockCandles(stockCandles, ids, cacheAsLive) {
   // this panel's own index row (BANKNIFTY or NIFTY50) — matches c.html's
   // renderTable, which only ever updates the header time span from the
   // index row, on the theory that every instrument shares the same 5m bars.
-  const refBars = reversedByName[ids.indexKey] || [];
+  const refBars = dayColumns || reversedByName[ids.indexKey] || [];
 
   // Day-wise grouping (2026-09-16, explicit user decision): columns run
   // newest-first left-to-right, so a "Last N bars" window wide enough to
@@ -426,7 +444,7 @@ function renderStockCandles(stockCandles, ids, cacheAsLive) {
     // Latest tick's cumulative pending buy/sell qty (parsed server-side from
     // the feed's `snap` text — see market_data.py) — a live per-stock figure,
     // not per-column, so it always reads off bars[0] regardless of maxBars.
-    const latest = bars[0];
+    const latest = dayColumns ? (stockCandles[name] || []).slice(-1)[0] : bars[0];   // the stock's own last bar
     const buyQty = latest && latest.buyQty != null ? Number(latest.buyQty).toLocaleString('en-IN') : 'N/A';
     const sellQty = latest && latest.sellQty != null ? Number(latest.sellQty).toLocaleString('en-IN') : 'N/A';
     row += `<td class="neutral">${buyQty}</td><td class="neutral">${sellQty}</td>`;
@@ -497,8 +515,13 @@ function applyStockTickPrices(prices) {
       const crossed = alertPts != null && Math.abs(diff) >= alertPts;
       const tick = crossed
         ? `<span class="alert-tick" title="Crossed its ${alertPts} pt move-alert threshold">✓</span>` : '';
-      cell.innerHTML = tick + _floorToTwo(Math.abs(diff));
-      cell.className = 'candle-cell ' + (diff > 0 ? 'positive' : diff < 0 ? 'negative' : 'neutral');
+      const ocLine = _showOC
+        ? `<br><span class="candle-oc">O:${open.toFixed(2)} C:${price.toFixed(2)} (${(Math.abs(diff) / open * 100).toFixed(2)}%)</span>`
+        : '';
+      cell.innerHTML = tick + _floorToTwo(Math.abs(diff)) + ocLine;
+      // Same text as _candleCellHtml's tooltip, keeping the bar time it starts with.
+      cell.title = `${cell.title.split(' Open:')[0]} Open:${open.toFixed(2)} Close:${price.toFixed(2)} (${(Math.abs(diff) / open * 100).toFixed(3)}% move)`;
+      cell.className= 'candle-cell ' + (diff > 0 ? 'positive' : diff < 0 ? 'negative' : 'neutral');
     });
   }
 }

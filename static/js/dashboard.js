@@ -692,6 +692,7 @@ function checkTradeTransitionForScreenshot(activeTrade, instr) {
 
 let btPoll       = null;
 let currentRunId = null;
+let _btViewSeq   = 0;   // bumped whenever the backtest view changes; older replies are dropped
 
 function setExportBtn(runId) {
   currentRunId = runId || null;
@@ -724,6 +725,7 @@ function runBacktest() {
     }
   }
 
+  const seq = ++_btViewSeq;
   setBtStatus('running…', 'yellow');
   setRunBtn(true);
   document.getElementById('bt-summary').innerHTML = '';
@@ -744,10 +746,13 @@ function runBacktest() {
     .then(r => r.json())
     .then(d => {
       if (!d.run_id) throw new Error(d.detail || 'no run_id');
+      // a history run was opened while this one was starting: leave that view alone
+      if (seq !== _btViewSeq) { setRunBtn(false); return; }
       startPolling(d.run_id);
     })
     .catch(e => {
-      setBtStatus('error: ' + e.message, 'red');
+      if (seq !== _btViewSeq) toast('Backtest did not start: ' + e.message, 'err');
+      else setBtStatus('error: ' + e.message, 'red');
       setRunBtn(false);
     });
 }
@@ -776,6 +781,7 @@ function pollBacktest(runId) {
       clearInterval(btPoll);
       _activePollRun = null;
       setRunBtn(false);
+      ++_btViewSeq;
 
       if (run.status === 'error') {
         setBtStatus('failed', 'red');
@@ -791,7 +797,7 @@ function pollBacktest(runId) {
       setBtStatus('done', 'green');
       setExportBtn(runId);
       renderBacktestSummary(run);
-      fetch(`/api/backtest/${runId}/trades`).then(r => r.json()).then(renderBacktestTrades);
+      loadBacktestTrades(runId);
       fetch('/api/backtests').then(r => r.json()).then(renderBtHistory).catch(() => {});
     })
     .catch(e => {
@@ -888,6 +894,18 @@ function renderBacktestViz(s) {
     { label: 'Losses', value: losses, kind: 'loss' },
     { label: 'Flat',   value: flat,   kind: 'flat' },
   ]);
+}
+
+function loadBacktestTrades(runId) {
+  const seq = _btViewSeq;
+  fetch(`/api/backtest/${runId}/trades`)
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(trades => { if (seq === _btViewSeq) renderBacktestTrades(trades); })
+    .catch(e => {
+      if (seq !== _btViewSeq) return;
+      document.getElementById('bt-trades').innerHTML = '<tr><td colspan="11" class="empty-cell">—</td></tr>';
+      toast('Could not load the backtest trades: ' + e.message, 'err');
+    });
 }
 
 function renderBacktestTrades(trades) {
@@ -993,6 +1011,7 @@ function renderBtHistory(runs) {
 }
 
 function loadRun(runId) {
+  const seq = ++_btViewSeq;
   // Cancel any in-flight poll of a DIFFERENT run before repainting (2026-09-24,
   // found in review) — pollBacktest's own guard (`runId !== _activePollRun`)
   // only protects against a STALE poll after a NEWER run replaces it via
@@ -1005,29 +1024,31 @@ function loadRun(runId) {
   if (_activePollRun !== null && _activePollRun !== runId) {
     clearInterval(btPoll);
     _activePollRun = null;
+    setRunBtn(false);   // nothing else would bring the Run controls back once that poll is gone
   }
   fetch(`/api/backtest/${runId}`)
     .then(async r => {
       const run = await r.json();
+      if (seq !== _btViewSeq) return;
       if (!r.ok || !run || run.status !== 'done') {
         throw new Error((run && (run.detail || run.error)) || 'run not available');
       }
       setBtStatus('done', 'green');
       setExportBtn(runId);
       renderBacktestSummary(run);
-      fetch(`/api/backtest/${runId}/trades`).then(r => r.json()).then(renderBacktestTrades);
+      loadBacktestTrades(runId);
     })
-    .catch(e => { setBtStatus('error: ' + e.message, 'red'); setExportBtn(null); });
+    .catch(e => { if (seq !== _btViewSeq) return; setBtStatus('error: ' + e.message, 'red'); setExportBtn(null); });
 }
 
 function deleteRun(runId) {
   fetch(`/api/backtest/${runId}`, { method: 'DELETE' })
-    .then(r => r.json())
+    .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(() => {
       if (currentRunId === runId) setExportBtn(null);
       fetch('/api/backtests').then(r => r.json()).then(renderBtHistory);
     })
-    .catch(e => console.error('Delete failed:', e));
+    .catch(e => toast('Delete failed: ' + e.message, 'err'));
 }
 
 // Backtest panel history-on-load (2026-10-02, found in review) — the

@@ -3,9 +3,13 @@ load_dotenv()
 
 from contextlib import asynccontextmanager
 
+from asyncpg.exceptions import CharacterNotInRepertoireError
 from fastapi import Depends, FastAPI, Form, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.dashboard import router, set_services, ws_router
 from app.auth import (
@@ -56,6 +60,36 @@ app = FastAPI(title="Bank Nifty Options Paper Trader", lifespan=lifespan,
 
 app.include_router(router)
 app.include_router(ws_router)   # /ws/dashboard - login cookie checked inside the handler
+
+
+# An error reply that echoes the request can hold what JSON cannot carry (NaN, Infinity, a lone surrogate
+# such as "\ud800"); the default handlers then crash and the client gets a 500 instead of the error.
+def _encodable(value) -> str:
+    return str(value).encode("utf-8", "replace").decode("utf-8")
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError) -> Response:
+    try:
+        return await request_validation_exception_handler(request, exc)
+    except ValueError:   # includes UnicodeEncodeError; reply without the echoed "input"
+        detail = [{"type": e["type"], "loc": [_encodable(p) for p in e["loc"]], "msg": _encodable(e["msg"])}
+                  for e in exc.errors()]
+        return JSONResponse({"detail": detail}, status_code=422)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException) -> Response:
+    try:
+        return await http_exception_handler(request, exc)
+    except UnicodeEncodeError:
+        return JSONResponse({"detail": _encodable(exc.detail)}, status_code=exc.status_code, headers=exc.headers)
+
+
+# Postgres text cannot hold a NUL byte: a request value with one (e.g. /api/backtest/a%00b) is bad input, not a 500.
+@app.exception_handler(CharacterNotInRepertoireError)
+async def _bad_text(request: Request, exc: CharacterNotInRepertoireError) -> Response:
+    return JSONResponse({"detail": "Invalid character in request"}, status_code=400)
 
 
 @app.middleware("http")

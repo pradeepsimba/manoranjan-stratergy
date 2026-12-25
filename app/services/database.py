@@ -6,6 +6,7 @@ Stores every executed position, daily P&L summaries, backtest runs/trades,
 and dynamic settings overrides.
 """
 
+import asyncio
 import json
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Union
@@ -266,7 +267,27 @@ class DatabaseService:
 
     # ── Positions (the single Bank Nifty options trade) ────────────────────────
 
+    # Any status: a committed entry may already have been closed by the time a retry runs.
+    _ENTRY_STORED_SQL = "SELECT 1 FROM positions WHERE order_id=$1 AND instrument=$2 AND entry_time=$3"
+
     async def save_position(self, trade: Union[BNTrade, NFTrade], instrument: str = "BANKNIFTY") -> None:
+        try:
+            await self._insert_position(trade, instrument)
+        except Exception as err:
+            # The insert can commit and lose only its reply, also on the caller's last attempt.
+            try:
+                # Bounded: the tick loop awaits this, and a hanging DB must not hold it twice as long.
+                if await asyncio.wait_for(self._entry_stored(trade, instrument), timeout=2.0):
+                    return
+            except Exception:
+                pass
+            raise err
+
+    async def _entry_stored(self, trade: Union[BNTrade, NFTrade], instrument: str) -> bool:
+        async with self._pool.acquire() as conn:
+            return bool(await conn.fetchval(self._ENTRY_STORED_SQL, trade.order_id, instrument, trade.entry_time))
+
+    async def _insert_position(self, trade: Union[BNTrade, NFTrade], instrument: str) -> None:
         symbol = cfg.BN_INDEX_NAME if instrument == "BANKNIFTY" else cfg.NF_INDEX_NAME
         token  = cfg.BN_INDEX_TOKEN if instrument == "BANKNIFTY" else cfg.NF_INDEX_TOKEN
         # trade.target is an absolute OPTION-PREMIUM level (₹) since the
@@ -292,6 +313,10 @@ class DatabaseService:
         # instead of valid JSON.
         basket_legs_json = json.dumps(trade.basket_legs_at_entry)
         async with self._pool.acquire() as conn:
+            # The caller retries a failed save. If an earlier attempt committed and only its reply was lost,
+            # inserting again left two OPEN rows, and update_position_exit then refused to close either.
+            if await conn.fetchval(self._ENTRY_STORED_SQL, trade.order_id, instrument, trade.entry_time):
+                return
             await conn.execute(
                 """
                 INSERT INTO positions
@@ -347,6 +372,12 @@ class DatabaseService:
                     """,
                     exit_price, exit_time, pnl, exit_premium, outcome, order_id,
                 )
+                # A retry after a commit whose reply was lost matches nothing: this very exit (its exit_time, to
+                # the microsecond) is already stored. Failing here made the caller skip the funds write.
+                if tag == "UPDATE 0" and await conn.fetchval(
+                        "SELECT 1 FROM positions WHERE order_id=$1 AND exit_time=$2 AND status='CLOSED'",
+                        order_id, exit_time):
+                    return
                 self._check_update_position_exit_tag(tag, order_id)
 
     @staticmethod
@@ -628,7 +659,8 @@ class DatabaseService:
         async with self._pool.acquire() as conn:
             await conn.execute(
                 "UPDATE backtest_runs SET status='error', error=$2, finished_at=NOW() "
-                "WHERE run_id=$1",
+                # Only a running run can fail: a committed 'done' whose reply was lost stays 'done'.
+                "WHERE run_id=$1 AND status='running'",
                 run_id, error,
             )
 
