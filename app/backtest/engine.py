@@ -431,8 +431,9 @@ async def run_backtest(
         overrides = overrides or {}
         warmup   = int(overrides.get("BACKTEST_WARMUP_DAYS", cfg.BACKTEST_WARMUP_DAYS))
         lookback = int(overrides.get("BN_INDICATOR_LOOKBACK_BARS", cfg.BN_INDICATOR_LOOKBACK_BARS))
+        incomplete: set = set()
         bn_index, stocks = await load_backtest_data(
-            db, from_d, to_d, warmup_days=warmup, lookback=lookback)
+            db, from_d, to_d, warmup_days=warmup, lookback=lookback, incomplete=incomplete)
         if bn_index is None:
             await db.fail_backtest_run(
                 run_id, f"No self-recorded BankNifty history for {from_d} → {to_d} yet "
@@ -465,6 +466,19 @@ async def run_backtest(
                         f"stocks ({missing_names}) over {from_d} → {to_d} — the vendor's "
                         f"REST endpoint likely errored or timed out. This would otherwise "
                         f"silently produce a misleading 0-trade result; retry the run.")
+            return
+
+        # Same for a basket series cut short after its first page: the later
+        # days would run without that stock and still look like a result.
+        cut = {s for s, _ in incomplete}
+        cut_basket = [t for t in cfg.BN_SCALP_BASKET if t in cut]
+        if cut_basket:
+            cut_names = ", ".join(cfg.BN_NAME_BY_TOKEN.get(t, t) for t in cut_basket)
+            await db.fail_backtest_run(
+                run_id, f"Stock history is incomplete for {len(cut_basket)}/"
+                        f"{len(cfg.BN_SCALP_BASKET)} scalp-basket stocks ({cut_names}) over "
+                        f"{from_d} → {to_d} — a later page of the vendor's REST reply failed. "
+                        f"Retry the run.")
             return
 
         # Bounded to cfg.MAX_CONCURRENT_BACKTEST_RUNS total in-flight runs

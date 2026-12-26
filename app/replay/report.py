@@ -29,7 +29,8 @@ async def build(dsn: str, since: str | None) -> str:
             q += " AND d.day >= $2"
             args.append(date.fromisoformat(since))
         rows = await c.fetch(q, *args)
-        current = {combos_mod.combo_id(x) for x in combos_mod.COMBO_SETS[os.environ.get("SWEEP_COMBOS", "stage1")]}
+        current = {combos_mod.combo_id(x): x["label"]
+                   for x in combos_mod.COMBO_SETS[os.environ.get("SWEEP_COMBOS", "stage1")]}
         rows = [r for r in rows if r["combo_id"] in current]        # retired / test combinations are not ranked
         err_rows = sum(1 for r in rows if r["n_errors"] > 0)        # current combos and `since`; includes days not yet common
     finally:
@@ -64,6 +65,9 @@ async def build(dsn: str, since: str | None) -> str:
         wr = f"{100.0 * wins / n:.0f}" if n else "-"
         out.append(f"{label:<22}{n:>7}{wr:>6}{gross:>10.0f}{fees:>9.0f}{net:>10.0f}{net / len(common):>9.0f}{worst:>10.0f}{pos:>6}{blocked:>8}")
     out.append("")
+    missing = [label for cid, label in current.items() if cid not in by_combo]
+    if missing:
+        out.append(f"WARNING: {len(missing)} combination(s) have no results and are not ranked: {', '.join(missing)}")
     out.append("blocked = engine passes where a signal had no recent real option price (a large number means the combination "
                "asked for strikes the backend does not track - its result is not trustworthy)")
     if err_rows:

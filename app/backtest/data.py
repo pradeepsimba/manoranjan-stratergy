@@ -78,7 +78,8 @@ def warmup_calendar_days(configured: int, lookback: Optional[int] = None) -> int
 
 async def load_backtest_data(db, from_d: date, to_d: date,
                              warmup_days: Optional[int] = None,
-                             lookback: Optional[int] = None):
+                             lookback: Optional[int] = None,
+                             incomplete: Optional[set] = None):
     """
     Returns (bn_index, stocks) where:
       bn_index — SymbolSeries for BankNifty (None if no data at all is available)
@@ -114,7 +115,7 @@ async def load_backtest_data(db, from_d: date, to_d: date,
         # (default 1000 = ~13 sessions of 5m bars) and a long range plus warmup
         # exceeds that; page until has_more is false (5000 x 40 = 200k bars).
         _fetch_all(stock_list, [tf], fetch_from, fetch_to, update_api_status=False,
-                   max_pages=40, page_limit=5000),
+                   max_pages=40, page_limit=5000, incomplete=incomplete),
         db.get_bn_index_bars(fetch_from, fetch_to),
     )
 

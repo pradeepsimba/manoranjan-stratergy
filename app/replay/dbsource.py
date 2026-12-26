@@ -167,20 +167,33 @@ _FETCH_SQL = (
     "SELECT recorded_at, stockname, stock_symbol, field, value FROM app_info_history "
     "WHERE recorded_at >= $1 AND recorded_at < $2 AND field IN ('quote', 'snap') "
     "AND (stock_symbol = ANY($3::text[]) OR stock_symbol LIKE ANY($4::text[])) "
-    "ORDER BY recorded_at")
+    "ORDER BY recorded_at, id")      # id = insert order = arrival order within one field only (writer sorts a batch)
 
 
-async def _fetch_rows(dsn: str, day: str, universe: set, opt_prefixes: tuple):
+def _fetch_rows(dsn: str, day: str, universe: set, opt_prefixes: tuple):
+    """The day's rows, one at a time. Fetched in blocks so a whole session is never held in memory at once."""
     import asyncpg
     d0 = datetime.fromisoformat(day)
     d1 = d0 + timedelta(days=1)
-    conn = await asyncpg.connect(dsn, timeout=15)
+    loop = asyncio.new_event_loop()
     try:
-        async with conn.transaction():
-            async for r in conn.cursor(_FETCH_SQL, d0, d1, sorted(universe), [p + "%" for p in opt_prefixes], prefetch=20000):
-                yield (r["recorded_at"], r["stockname"], r["stock_symbol"], r["field"], r["value"])
+        conn = loop.run_until_complete(asyncpg.connect(dsn, timeout=15))
+        try:
+            tx = conn.transaction()
+            loop.run_until_complete(tx.start())
+            cur = loop.run_until_complete(conn.cursor(_FETCH_SQL, d0, d1, sorted(universe),
+                                                      [p + "%" for p in opt_prefixes]))
+            while True:
+                block = loop.run_until_complete(cur.fetch(20000))
+                if not block:
+                    break
+                for r in block:
+                    yield (r["recorded_at"], r["stockname"], r["stock_symbol"], r["field"], r["value"])
+            loop.run_until_complete(tx.commit())
+        finally:
+            loop.run_until_complete(conn.close())
     finally:
-        await conn.close()
+        loop.close()
 
 
 async def day_status(dsn: str, day: str, max_gap_s: float = 300.0) -> Tuple[bool, str]:
@@ -227,21 +240,12 @@ async def list_days(dsn: str, since_days: int = 8) -> List[str]:
 def build_day_cache(dsn: str, day: str, cache_dir: str, log=print) -> str:
     """Rebuild the day cache of `day` from the tick log (same file format as `daydata.build_day_cache`). Atomic."""
     t0 = time.time()
-    if os.path.exists(daydata.cache_path(cache_dir, day)) and not cache_is_from_db(cache_dir, day):
+    if os.path.exists(daydata.cache_path(cache_dir, day)) and sidecar_says_recording(cache_dir, day):
         raise RuntimeError(f"day {day}: a cache built from the recording exists - not replacing it with the tick log")
     universe = daydata._universe_symbols()
     index_syms = {cfg.BN_INDEX_TOKEN, cfg.NF_INDEX_TOKEN}
     opt_prefixes = (cfg.BN_OPTION_UNDERLYING, cfg.NF_OPTION_UNDERLYING)
-
-    async def _go():
-        rows = []
-        async for r in _fetch_rows(dsn, day, universe, opt_prefixes):
-            rows.append(r)
-        return rows
-
-    rows = asyncio.run(_go())
-    lines, n_rows = rebuild_lines(day, rows, universe, index_syms, opt_prefixes)
-    del rows
+    lines, n_rows = rebuild_lines(day, _fetch_rows(dsn, day, universe, opt_prefixes), universe, index_syms, opt_prefixes)
     lines.sort(key=lambda x: x[0])
     t_conn = int(datetime.fromisoformat(day).replace(hour=9, minute=0, tzinfo=IST).timestamp() * 1000)
     data = {"version": daydata.CACHE_VERSION, "day": day, "source": [], "lines": lines, "conn": [(t_conn, True)],
@@ -277,11 +281,13 @@ def cache_is_current(cache_dir: str, day: str) -> bool:
         return False
 
 
-def cache_is_from_db(cache_dir: str, day: str) -> bool:
+def sidecar_says_recording(cache_dir: str, day: str) -> bool:
+    """True only if a readable sidecar says the cache was built from a recording. A missing or unreadable one (a damaged
+    cache that was invalidated, or a build killed before writing it) must not block a rebuild."""
     try:
         with open(daydata._sig_path(cache_dir, day)) as f:
             d = json.load(f)
-        return isinstance(d, dict) and bool(d.get("db"))
+        return not (isinstance(d, dict) and d.get("db"))
     except Exception:                                                      # noqa: BLE001
         return False
 

@@ -1,6 +1,15 @@
 # Strategy app backlog (autopilot)
 
 ## Open
+
+- FIXED in batch entrydiag (needs `app` rebuild; do not redo): the entry panel showed a filtered-out signal as ready.
+- FIXED in batch btpart (needs `app` rebuild; do not redo): a backtest with a failed later history page was saved as
+  finished.
+- FIXED in batch sigcut (needs `app` rebuild; do not redo): the BN signal study with a missing or cut leader series said
+  "never fired, not a data problem" (or gave no warning).
+- FIXED in batch btpart (needs `sweep` rebuild): the sweep report silently left out a combination with no results.
+- FIXED in batch a11y (needs `app` rebuild; do not redo): a single failed read of today's positions at a mid-session start was never retried.
+- FIXED in batch dbsrc (needs `sweep` rebuild): tick-log day cache never rebuilt after damage; same-time ticks read in arbitrary order (now insert order, per field).
 - FIXED in batch dfsym (needs `app` and `feed-recorder` rebuild): a non-string `stock_symbol` line ended the direct-feed session.
 - FIXED in batch badcache (needs `sweep` rebuild; do not redo): a damaged day cache was never rebuilt.
 - FIXED in batch snapgone (needs a `feed-recorder` rebuild): a marker could be written before an earlier feed line.
@@ -42,6 +51,22 @@
   computed dashboard values (none reachable found). Do not redo.
 
 ## NEEDS HUMAN DECISION
+- (batch restart, by reading only, not run) The 5-day history is loaded once, in `_run_wait_zone`, which runs only while
+  the feed is not yet started. If the backend does not answer then (boot, or a mid-session restart during a backend
+  restart), `_fetch` returns `{}`, the feed starts anyway and nothing reloads until the 15:30 EOD refresh, so the session
+  runs on candles built from live ticks only. Options: retry in the background until one load has data (changes which
+  entries can fire, and a late bulk replace must not overwrite newer live bars), or keep.
+- (batch a11y; narrowed after the retry fix) If all three reads of today's positions fail at a mid-session start (~0.8 s), the day still starts from zero trades and no open position (now logged `CRITICAL`; test `AUTOPILOT/scratch/restoreretry/`). Choose: keep, or block new entries until a restore has succeeded (changes when orders fire).
+- (batch dbsrc, test `AUTOPILOT/scratch/dbsrc/qs.py`) Tick-log replay, same-time `quote` and `snap`: the feeder writes a
+  batch sorted by field, so the quote is usually read before the snap of the same tick and volume (and the fresh-tick
+  check at a bar change) lags one tick. Synthetic rows: first 5m bar volume 0, next 1500; snap first gives 500 and 1100.
+  Choose: keep, or order `snap` before `quote` for equal times (`ORDER BY recorded_at, field DESC, id`; untested).
+- (batch dbsrc, by reading) `SWEEP_SOURCE=db` skips every day that has both a recording and a valid recording-built cache
+  (`_add_db_days` drops it, `_orphan_days` only takes days whose recording is gone), so such days are not swept in that
+  mode. Choose: sweep them from the exact cache, or keep "db = tick log days only".
+- (batch dbsrc, by reading) A tick-log-built cache is kept 30 days, but once the tick log has rotated (about 4 days) its
+  day is no longer listed (`_orphan_days` accepts only recording-built caches), so new combinations are not run on it.
+  Choose: keep sweeping such days (coarser data), or leave.
 - (batch ui5, by reading only) An exit whose entry row was never saved: `update_position_exit` raises, so
   `_persist_closed_exit` never writes `funds`. Memory still has the P&L and the next successful funds write stores it; a
   restart before that loses it. Choose: keep (stored funds match `positions`), or write funds anyway (account state).

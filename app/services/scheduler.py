@@ -819,6 +819,12 @@ class SchedulerService:
                 diagnostic.no_trade_reason = f"No recent live broker price for {sym}"
                 signal = None
 
+        # A filter above dropped the signal after evaluate_entry had marked it ready: without this the panel
+        # shows "ENTRY READY" next to the rejection reason. Display only.
+        if signal is None and diagnostic.entry_ready:
+            diagnostic.entry_ready = False
+            diagnostic.leader_signal = "Nobuysell"
+
         st.bn_diagnostic = diagnostic
 
         if signal is None:
@@ -957,6 +963,11 @@ class SchedulerService:
             if option_prices.live_option_premium(sym, cfg.OPTION_PRICE_MAX_AGE_S) is None:
                 diagnostic.no_trade_reason = f"No recent live broker price for {sym}"
                 signal = None
+
+        # See the BN mirror: display only.
+        if signal is None and diagnostic.entry_ready:
+            diagnostic.entry_ready = False
+            diagnostic.leader_signal = "Nobuysell"
 
         st.nf_diagnostic = diagnostic
 
@@ -1224,12 +1235,23 @@ class SchedulerService:
         60s cooldown and daily stats survive a crash.
         """
         st = get_state()
-        try:
-            rows = await self._db.get_today_positions()
-        except Exception as e:
-            print(f"Recovery: could not reload today's positions: {e}")
+        # Nothing runs this again during the session, so one failed read would start the day from
+        # zero trades and no open position. Only the read is retried: applying rows twice double-counts.
+        for delay in (0.0, 0.2, 0.6):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                rows = await self._db.get_today_positions()
+                break
+            except Exception as e:
+                print(f"Recovery: could not reload today's positions: {e}")
+        else:
+            print("CRITICAL: today's positions NOT restored - trade count, cooldown, daily P&L and any "
+                  "open trade are unknown to this process")
             return
-        if not rows:
+        # A trade placed from the dashboard during a wait must not be overwritten or counted twice.
+        if (not rows or st.closed_trades or st.closed_trades_nf
+                or st.active_trade is not None or st.active_trade_nf is not None):
             return
 
         def _f(v) -> float:

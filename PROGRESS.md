@@ -2,6 +2,27 @@
 
 Files with uncommitted changes before pass 6 started (2026-12-24 15:23 UTC): none.
 
+## 2026-12-26 16:07 UTC, batch btpart, item 2 (edited, NOT rebuilt; needs `sweep` image)
+- `app/replay/report.py`: a current combination with no finished day (e.g. one that fails every run) was silently left
+  out of the ranking. A `WARNING: ... have no results and are not ranked: <labels>` line now names it. Ranking unchanged.
+- Test `../backend_server_algo/AUTOPILOT/scratch/repmiss/t.py` (fake connection, `mano-sweep`): 1 FAIL before, 0 after.
+  Replay not run (report text only). Backup: `AUTOPILOT/scratch/backups/20261226-160411-btpart/`.
+
+## 2026-12-26 16:07 UTC, batch btpart: 1 fix (edited, NOT rebuilt; needs `app`)
+- A backtest was saved as finished when a LATER page of the stock history failed (HTTP error, odd reply, per-interval
+  server error, missing stock, repeated page): the days after page 1 ran without those basket stocks.
+- `app/services/historical_data.py` `_fetch`/`_fetch_all`: optional `incomplete` set (default off, live calls
+  unchanged) receives cut-short (symbol, interval) pairs. `app/backtest/data.py` passes it through;
+  `app/backtest/engine.py` `run_backtest` marks the run as error if a `BN_SCALP_BASKET` stock is in it.
+- Only reachable when range + warmup holds more than 5000 5m bars per stock (about 66 sessions), so rare today.
+- Test `../backend_server_algo/AUTOPILOT/scratch/btpart/t.py` (mock transport, fake DB, `mano-sweep`, no network):
+  5 FAIL before (saved as finished), FAILS 0 after; non-basket cut and a full two-page load still finish.
+  `sigpage` and `btdone` pass, `scripts/bn_smoke_test.py` (stubbed fetch) runs. 12-22 replay byte-identical
+  (`scratch/replaydet/btpart-{before,after}.json`; it does not run this code). Not run against the real backend.
+  `scratch/btclaim/t.py` now stops on its own assert: it injects a `database.py` patch that is already applied.
+- Not changed: the signal study also pages and still counts a cut-short series (BACKLOG.md).
+- Backup: `backend_server_algo/AUTOPILOT/scratch/backups/20261226-160411-btpart/manoranjan-stratergy/`.
+
 ## 2026-12-25 23:43 UTC, batch wsstop: 1 fix (edited, NOT rebuilt; needs `app`)
 - `Dockerfile` CMD: added `--timeout-graceful-shutdown 3`. A dashboard socket whose browser stopped reading kept
   uvicorn at "Waiting for connections to close", so the lifespan shutdown (`scheduler.stop()`, DB close) never ran and
@@ -714,3 +735,94 @@ Read `direct_feed.py` (session/line handling), `historical_data.py` parsing, `re
 - **Test:** throwaway container, fake feed/cache dirs (only a Monday file, caches for Dec 21 and Dec 24): before = both deleted, orphan not current; after = both kept, orphan current and listed, overwrite refused with an error, a 2020 cache removed by age. `py_compile` of `app/replay/*.py` clean.
 - Backup of the files before this edit: `backend_server_algo/AUTOPILOT/scratch/backups/20261226-prunefix/manoranjan-stratergy/app/replay/`.
 - Not tested: a real sweep pass with `SWEEP_SOURCE=auto`. Default `files` mode behaves as before except for the prune rule.
+
+## 2026-12-26 12:12 UTC, batch dbsrc - 2 fixes in the tick-log replay source (edited, NOT rebuilt; needs `sweep`; only `SWEEP_SOURCE=auto|db` uses this code)
+- `app/replay/dbsource.py`, cache guard: a tick-log day cache with no sidecar (damaged and invalidated by `run_one`, or a build
+  killed before the sidecar) was taken for a recording-built one and refused for ever. Now only a readable sidecar that says
+  "recording" blocks the rebuild (`sidecar_says_recording`, replaces `cache_is_from_db`). Test `AUTOPILOT/scratch/dbsrc/run.sh`:
+  2 cases FAIL before / PASS after; 3 "recording cache is kept" cases pass.
+- Same file, `_FETCH_SQL`: `ORDER BY recorded_at` left rows of the same time in arbitrary order (bar close and volume
+  depend on it); now `ORDER BY recorded_at, id`: insert order, which equals arrival order within one field only,
+  because the feeder sorts each batch by (stock, symbol, field) before inserting (see the last note below). `scratch/dbsrc/tie.sh`, real query, throwaway Postgres,
+  200,000 synthetic rows: 43,840 same-time rows out of insert order before, 0 after. Live data not queried.
+- 12-22 file replay identical to `replaydet/strat3-after.json`; `badcache` test passes. Backup: `AUTOPILOT/scratch/backups/20261226-1209-dbsrc/`.
+- CORRECTION / limit (same batch): in a batch, a symbol's `quote` rows get lower ids than its `snap` rows, so a
+  same-time quote is read before its snap and volume lands one tick late. `scratch/dbsrc/qs.py` (synthetic): first 5m
+  bar volume 0 and next 1500, against 500 and 1100 with snap first. Not changed (changes replay results): BACKLOG.md.
+- After the comment edit: `dbsrc/run.sh`, `tie.sh`, `sweep_test/test_pool_order.py` and `test_sweep_oom.py` pass.
+- Probe, no edit: real app + throwaway Postgres stopped ~20 s and started again (`scratch/dbrestart2/run.sh`). The
+  connection pool and the REST reads tried recovered (500 while down). Limits: no feed and a Saturday, so no trade write
+  or market-hours loop ran; `/api/pnl-report` was not tested (422, no date given); only `app/` was mounted, `main.py`
+  came from the image.
+
+## 2026-12-26 12:41 UTC, batch rescan: read only, nothing proven, no source edit, nothing run
+`services/price_alerts.py`, `option_prices.py`, `option_expiries.py`, `historical_data.py`, `engine/log_throttle.py`,
+`static/js/pnlReport.js`, `kiteForm.js` (all).
+
+## 2026-12-26 13:44 UTC, batch a11y: read only, no source edit, nothing run
+Restart angle: read `scheduler.py` `start`/`stop`/`_restore_from_db`/phase driver. A restore that fails once is not
+retried that session (entry gating, so BACKLOG NEEDS HUMAN DECISION). Other shutdown/outage cases were already tested
+by earlier batches. Backup of this log and BACKLOG.md: `backend_server_algo/AUTOPILOT/scratch/backups/20261226-1336-a11y/manoranjan-stratergy/`.
+
+## 2026-12-26 13:48 UTC, batch a11y - 1 fix: today's trades are re-read if the first read fails (edited, NOT rebuilt; needs `app`)
+(Supersedes the "read only" entry above.)
+- `app/services/scheduler.py`, `_restore_from_db`: a failed `get_today_positions` at a mid-session start was not retried
+  that session, so trade count, cooldown, daily P&L and an open trade were lost to the process. Now read 3 times
+  (0, 0.2, 0.6 s); all failing logs `CRITICAL` and behaves as before. Rows are applied only if memory is still empty.
+  No trading rule changed. In `_close_day` a failing database now spends ~0.8 s of `stop()`'s 3 s.
+- Verified: `AUTOPILOT/scratch/restoreretry/t.py` (real phase driver, fake DB, `mano-sweep`, no network): 4 of 6 FAIL
+  before, 6/6 after. 12-22 replay byte-identical (`restoreretry/before.json`, `after.json`). `stopdrain`, `idxbars`,
+  `eodopen` pass. Not tested: real Postgres (`gate/t.py` not rerun).
+- Backup: `backend_server_algo/AUTOPILOT/scratch/backups/20261226-1344-restoreretry/manoranjan-stratergy/app/services/scheduler.py`.
+
+## 2026-12-26 13:52 UTC, batch restart: shutdown/restart/cleanup read (no code change)
+- Read: `scheduler.py` start/stop, phase driver, active phase, dashboard and S/R loops, `_run_eod`/`_close_day` (all), history load;
+  `option_expiries.py`, `historical_data.py`, `dashboard_ws.py`, `direct_feed.py` `run` and sessions, `market_data.py` start/stop, `main.py` lifespan, `database.py` init/close.
+- One gap added to BACKLOG.md NEEDS HUMAN DECISION (history load is never retried). Nothing else found.
+  Notes backup: `backend_server_algo/AUTOPILOT/scratch/backups/20261226-1352-restart/manoranjan-stratergy/`.
+
+## 2026-12-26 15:22 UTC, batch everytick: 1 item, replay tick-log loader memory (edited, NOT rebuilt; needs `sweep`)
+- File: `app/replay/dbsource.py` (`_fetch_rows`, `build_day_cache`). It collected every fetched row in a list before the single
+  pass over them. The feeder now logs every tick, so a day has more rows, and `sweep` is capped at 10 GB. Rows are now read in
+  blocks of 20,000 and consumed as they arrive. Only used with `SWEEP_SOURCE=auto|db` (default `files` is unaffected).
+- Measured (throwaway postgres:18, synthetic 2,000,000 rows, 1,333,330 read): peak RSS 1188-1189 -> 434-435 MB, build
+  15.9-18.8 -> 12.4-13.5 s. Cached lines/conn/n_total have the same SHA before and after. Empty day, bad password, early close and a
+  consumer error behave. Not tried on a real day's tick log. No replay run: the default file path does not import the changed code path.
+- Backup: `backend_server_algo/AUTOPILOT/scratch/backups/20261226-1520-everytick/manoranjan-stratergy/app/replay/dbsource.py`.
+- 2026-12-26 15:26 UTC follow-up: `scratch/dbsrc` tests on the edited file: `qs.py` as before, `t.py` 5/5 and `tie.py` PASS as copies
+  (`t_sync.py`, `tie_sync.py`: their fakes/calls used the old async generator). 12-22 replay before/after byte-identical
+  (1 trade, gross -87), though the replay engine does not load `dbsource.py`.
+
+## 2026-12-26 15:50 UTC, batch recfeed: feed recorder and tick-log readers checked, no source edit
+- Why no day recordings are in `data/feed`: the folder last changed 12-26 10:29 UTC (a Saturday, outside the recording
+  window) and the 11:00 entry already says the files were removed, so this points to a removal outside the recorder; who
+  did it is unknown. `feedlog.prune` deletes only `feed-*.jsonl.gz` older than
+  `FEED_RECORD_KEEP_DAYS` (compose default 30; `.env` not read), and no other recorder, replay or shell-script delete
+  targets that folder (grep). The 11:00 UTC entry of 12-26 already treats the files as removed. Read `feedlog.py` writer,
+  disk pause/resume and segment naming: no fault.
+- `docker ps` / `docker logs mano-feed-recorder` (read only): running since 12-25 16:31 UTC, bind mount is `./data/feed`.
+  Its log has connection-refused lines outside market hours; on 12-25 (holiday) it connected and received 0 lines.
+- Other readers of `app_info_history` across the projects: `include_info` (backend) and `dbsource.py`; `maintain_partitions`
+  only drops by date. Nothing new assuming one row per second (`list_days`/`day_status` scan one index symbol; not timed).
+
+## 2026-12-26 16:26 UTC, batch sigcut - 1 fix (edited, NOT rebuilt; needs `app`)
+- Files: `app/backtest/signal_study.py`, `app/services/historical_data.py` (`fetch_indicator_history` takes `incomplete=`
+  and passes it on; default None, so live calls are unchanged).
+- Bug: a leader series cut by a failed later page, dropped, or empty lowered the signal counts, and with 0 signals the
+  reply said "the condition never fired, not a data problem". Now `note` names the leaders. Counting is unchanged.
+- Test `AUTOPILOT/scratch/sigcut/run.sh` (fake HTTP transport): 6 of 8 FAIL before, 8/8 after; replies on complete data
+  identical before/after. `btpart` 7/7 and `sigpage` pass. 12-22 replay byte-identical (`replaydet/sigcut-{before,after}.json`;
+  it does not run the study). Not run against the real backend.
+- Not covered: days older than the backend keeps (no failure, so no warning; `bars_with_leader_data` shows it).
+- Backup: `AUTOPILOT/scratch/backups/20261226-1623-sigcut/manoranjan-stratergy/`.
+
+## 2026-12-26 16:33 UTC, batch entrydiag (edited, NOT rebuilt; needs `app`)
+- `app/services/scheduler.py` (`_tick_entries`, `_tick_entries_nf`): when a later filter (against/with trend, flat
+  market, silent feed, no live option price) dropped a signal, the diagnostic kept `entry_ready=True` and
+  `leader_signal=BUY/SELL`, so the panel could show "ENTRY READY" next to the rejection reason. Both are now reset.
+  Display only: what is armed or ordered is unchanged.
+- Test `../backend_server_algo/AUTOPILOT/scratch/entrydiag/run.sh` (real tick methods, fake data, no network, BN and NF,
+  CE and PE): 40/60 before, 60/60 after; W-OBI reject/pass and all-filters cases added later, 72/72. Flat-market boundaries and FLAT/missing day colour behaved as documented.
+  12-22 replay byte-identical (`entrydiag/{before,after}.json`). Panel not checked visually. The `gate` (real
+  Postgres) script was not re-run.
+- Backup: `AUTOPILOT/scratch/backups/20261226T163318Z/manoranjan-stratergy/`.

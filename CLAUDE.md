@@ -1,3 +1,13 @@
+> **2026-12-26 16:39 UTC (edited, NOT rebuilt; needs `app`):** a signal dropped by a caller-level filter in `_tick_entries*` now also resets `diagnostic.entry_ready`/`leader_signal`, so the panel no longer says ENTRY READY beside the rejection reason. Display only.
+>
+> **2026-12-26 16:26 UTC (edited, NOT rebuilt; needs `app`):** the BN signal study names leaders whose history is missing or cut short in `note` (`fetch_indicator_history(..., incomplete=)`); it used to say "not a data problem". Fake transport test; 12-22 replay identical.
+
+> **2026-12-26 15:20 UTC (edited, NOT rebuilt; needs `sweep`; only `SWEEP_SOURCE=auto|db`):** `dbsource.py` streams the tick-log rows instead of holding the day in a list (synthetic 2M rows: peak memory 1188 -> 434 MB, same cache).
+
+> **2026-12-26 13:48 UTC (edited, NOT rebuilt; needs `app`):** `_restore_from_db` reads today's positions up to 3 times; one failed read at a mid-session start used to leave the day with no trades, cooldown or open position. Only the read is retried (applying rows twice double-counts). Fake-DB test; 12-22 replay identical.
+
+> **2026-12-26 12:19 UTC (edited, NOT rebuilt; needs `sweep`; only `SWEEP_SOURCE=auto|db`):** `dbsource.py`: a damaged or half-written tick-log day cache is now rebuilt (was refused for ever), and same-time ticks are read in insert order (`ORDER BY recorded_at, id`; arrival order within one field only, see BACKLOG.md). See PROGRESS.md.
+
 > **2026-12-26 (edited, NOT rebuilt; needs `sweep`):** `sweep` deleted day caches whose recording file was gone (would have wiped Dec 21-24 on Monday); now caches are removed only by age (`SWEEP_CACHE_KEEP_DAYS`, 30) and a cache without its recording stays usable. Fake-folder test; see PROGRESS.md.
 
 > **2026-12-26 11:00 UTC (edited, NOT rebuilt; needs `sweep` only if you set `SWEEP_SOURCE`):** the replay can now build a day from the feeder tick log (`app/replay/dbsource.py`, `SWEEP_SOURCE=files|auto|db`, default files = unchanged). Dec 24 test: same bars within ~1 point (index) / 0 (stocks), same max scores, 0 trades both ways. Details in PROGRESS.md.
@@ -11,6 +21,8 @@
 > **2026-12-25 23:43 UTC (edited, NOT rebuilt; needs `app`):** a dashboard browser that stopped reading kept uvicorn from ever running the lifespan shutdown (ended by SIGKILL); the Dockerfile CMD now has `--timeout-graceful-shutdown 3` (keep it + the 3 s write wait + ~2 s feed close inside Docker's 10 s grace). Real app + throwaway Postgres: before still running at 30 s, after exit 3.2 s; with a write in flight (fake DB) 8.2 s.
 
 > **2026-12-25 21:16 UTC (edited, NOT rebuilt; needs `app`):** the leader-consensus alert ignores bars from an earlier day (it could fire at the open from yesterday's last bars). Fake-state test; 12-22 replay identical.
+
+> **2026-12-26 16:08 UTC (edited, NOT rebuilt; needs `app` and `sweep`):** (1) `app`: a backtest whose later stock-history page fails is now saved as `error`, not as finished (`_fetch(..., incomplete=)`); (2) `sweep`: `replay/report.py` names combinations that have no results. Fake transport / fake DB tests.
 
 > **2026-12-25 20:41 UTC (edited, NOT rebuilt; needs `app`):** a non-JSON error reply showed a JSON parser message on the order form, Settings, backtest and candle date; `util.js` `readJson` now reports `HTTP <status>`. Fake-DOM test; not tried in a browser.
 

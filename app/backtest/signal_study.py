@@ -124,9 +124,14 @@ async def run_bn_leader_consensus_study(
     # to reflect the actual live feed, not this tool's own study runs.
     # max_pages: without paging the vendor stops at 1000 rows per stock (~13
     # sessions from the start), leaving every later day without leader data.
+    incomplete: set = set()
     leader_hist = await fetch_indicator_history(cfg.BN_LEADER_STOCKS, cfg.INTERVAL_5M,
                                                 days_back=days_back, update_api_status=False,
-                                                max_pages=40)
+                                                max_pages=40, incomplete=incomplete)
+    # A leader with no bars, or cut short, lowers the counts below: say so in the reply.
+    cut = {sym for sym, _ in incomplete}
+    short_leaders = [name for name, token in cfg.BN_LEADER_STOCKS.items()
+                     if token in cut or not leader_hist.get(token)]
     leader_by_time: Dict[str, Dict[str, Candle]] = {}
     for token, bars in leader_hist.items():
         for b in bars:
@@ -222,5 +227,10 @@ async def run_bn_leader_consensus_study(
             f"Closest it ever got: {max(max_up_count, max_down_count)} of 6 leaders agreed "
             f"(need {required}) — the condition never fired, not a data problem. "
             f"Try lowering {setting_hint} to see how much data it would take to hit."
+        )
+    if short_leaders:
+        result["note"] = (
+            f"Leader history is incomplete (missing or cut short) for {', '.join(short_leaders)}: "
+            f"signal counts and win rates are not reliable. Retry the study."
         )
     return result

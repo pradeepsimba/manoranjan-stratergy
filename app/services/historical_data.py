@@ -67,6 +67,7 @@ async def _fetch(
     update_api_status: bool = True,
     max_pages: int = 1,
     page_limit: int = 5000,
+    incomplete: Optional[set] = None,
 ) -> Dict[str, Dict[str, List[Candle]]]:
     """
     update_api_status (2026-10-02, found in review — default True preserves
@@ -98,6 +99,10 @@ async def _fetch(
     keeps the series chronological. A failure on page 2+ keeps what was
     already fetched (loudly logged); hitting max_pages with data still
     pending is logged as truncation.
+
+    incomplete: if given, receives the (stock_symbol, interval) pairs whose
+    series is cut short for any of the reasons above (page 2+ only; a page-1
+    failure already shows as a missing series).
     """
     base_url = cfg.API_URL_TEMPLATE.format(cfg.API_HOST, from_date, to_date)
     paged    = max_pages > 1
@@ -136,6 +141,8 @@ async def _fetch(
                 return {}
             print(f"Historical fetch: page {page} failed, keeping the {page - 1} "
                   f"page(s) already fetched (series may be truncated): {e}")
+            if incomplete is not None:
+                incomplete.update((s, iv) for s, ivs in ivs_for.items() for iv in ivs)
             return result
 
         if not isinstance(data, list):
@@ -146,6 +153,8 @@ async def _fetch(
                 return {}
             print(f"Historical fetch: page {page} had an unexpected shape, stopping "
                   f"(series may be truncated)")
+            if incomplete is not None:
+                incomplete.update((s, iv) for s, ivs in ivs_for.items() for iv in ivs)
             return result
 
         # Candle construction is pure CPU over the decoded payload — also off-loop.
@@ -168,6 +177,12 @@ async def _fetch(
                         continue
                     have.extend(bars)
 
+        if incomplete is not None and page > 1:
+            # asked for more, but the pair came back with an error, not at all, or as a repeat
+            incomplete.update(stalled)
+            incomplete.update((s, iv) for s, ivs in ivs_for.items() for iv in ivs
+                              if iv not in part.get(s, {}))
+
         if not paged:
             break
         pending = {}
@@ -188,6 +203,8 @@ async def _fetch(
     else:
         print(f"Historical fetch: still had more pages for {len(pending or {})} symbol(s) "
               f"after {max_pages} pages x {page_limit} rows - series truncated")
+        if incomplete is not None:
+            incomplete.update((s, iv) for s, ivs in (pending or {}).items() for iv in ivs)
 
     return result
 
@@ -232,6 +249,7 @@ async def _fetch_all(
     update_api_status: bool = True,
     max_pages: int = 1,
     page_limit: int = 5000,
+    incomplete: Optional[set] = None,
 ) -> Dict[str, Dict[str, List[Candle]]]:
     """
     Split stocks into HIST_BATCH_SIZE chunks and POST all chunks concurrently.
@@ -244,13 +262,13 @@ async def _fetch_all(
     if len(stocks) <= cfg.HIST_BATCH_SIZE:
         return await _fetch(stocks, intervals, from_date, to_date,
                             update_api_status=update_api_status,
-                            max_pages=max_pages, page_limit=page_limit)
+                            max_pages=max_pages, page_limit=page_limit, incomplete=incomplete)
 
     batches   = [stocks[i : i + cfg.HIST_BATCH_SIZE]
                  for i in range(0, len(stocks), cfg.HIST_BATCH_SIZE)]
     responses = await asyncio.gather(
         *[_fetch(b, intervals, from_date, to_date, update_api_status=update_api_status,
-                 max_pages=max_pages, page_limit=page_limit)
+                 max_pages=max_pages, page_limit=page_limit, incomplete=incomplete)
           for b in batches],
         return_exceptions=True,
     )
@@ -280,8 +298,9 @@ async def fetch_indicator_history(
     *,
     update_api_status: bool = True,
     max_pages: int = 1,
+    incomplete: Optional[set] = None,
 ) -> Dict[str, List[Candle]]:
-    """update_api_status: see _fetch's own docstring — pass False for any
+    """incomplete: see _fetch. update_api_status: see _fetch's own docstring — pass False for any
     caller other than the live scheduler's main historical load (e.g. the
     15m S/R refresh loop, signal_study.py)."""
     today     = datetime.now(IST).date()
@@ -292,7 +311,8 @@ async def fetch_indicator_history(
     if not stocks:
         return {}
     data = await _fetch_all(stocks, [interval], from_date, to_date,
-                            update_api_status=update_api_status, max_pages=max_pages)
+                            update_api_status=update_api_status, max_pages=max_pages,
+                            incomplete=incomplete)
     return {tok: node[interval] for tok, node in data.items() if interval in node}
 
 
