@@ -10,7 +10,10 @@ Loop forever:
   4. nothing pending -> sleep and look again (a new day completes at 15:40 IST).
 
 Environment: POSTGRES_DSN (the nifty DB), SWEEP_FEED_DIR=/data/feed, SWEEP_CACHE_DIR=/data/replay-cache,
-SWEEP_WORKERS=3, SWEEP_COMBOS=stage1, SWEEP_SAVE_TRADES=1, SWEEP_IDLE_S=300, SWEEP_EXACT=0, SWEEP_ONLY_DAYS (comma list, tests).
+SWEEP_WORKERS=3, SWEEP_COMBOS=stage1, SWEEP_SAVE_TRADES=1, SWEEP_IDLE_S=300, SWEEP_EXACT=0, SWEEP_ONLY_DAYS (comma list, tests),
+SWEEP_SOURCE=files|auto|db (default files: only the recorder's files; `auto` = the file when the day's recording is complete, else the
+feeder's tick log `app_info_history`; `db` = the tick log only; see dbsource.py), SWEEP_TICKS_DSN (the `algo` database; default =
+POSTGRES_DSN with the database name replaced by `algo`).
 Never imports the live app's server code paths that talk to the outside; the replay engine uses fakes for the DB/feed.
 """
 from __future__ import annotations
@@ -32,7 +35,7 @@ import traceback
 from typing import Dict, List, Optional, Tuple
 
 from app.replay import combos as combos_mod
-from app.replay import daydata, feedlog, history, store
+from app.replay import daydata, dbsource, feedlog, history, store
 from app.replay.engine import ENGINE_VERSION
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -52,7 +55,9 @@ def _init_worker() -> None:
         pass
 
 
-def build_cache_task(feed_dir: str, day: str, cache_dir: str) -> str:
+def build_cache_task(feed_dir: str, day: str, cache_dir: str, ticks_dsn: Optional[str] = None) -> str:
+    if ticks_dsn:                                   # a day taken from the feeder's tick log, not from a recording
+        return dbsource.build_day_cache(ticks_dsn, day, cache_dir, log=lambda m: None)
     return daydata.build_day_cache(feed_dir, day, cache_dir, log=lambda m: None)
 
 
@@ -91,6 +96,10 @@ class Sweep:
         self.exact = os.environ.get("SWEEP_EXACT", "0") == "1"
         only = os.environ.get("SWEEP_ONLY_DAYS", "").strip()
         self.only_days = {d.strip() for d in only.split(",") if d.strip()}
+        src = os.environ.get("SWEEP_SOURCE", "files").strip().lower()
+        self.source = src if src in ("files", "auto", "db") else "files"
+        self.ticks_dsn = dbsource.default_ticks_dsn(self.dsn) if self.source != "files" else None
+        self._db_days: set = set()                          # days that are built from the tick log (this pass)
         self.stop = False
         self.failures: Dict[Tuple[str, str], int] = {}
         self._complete_memo: Dict[str, Tuple[tuple, bool]] = {}      # day -> (file signature, complete?) : day_status decompresses the whole day
@@ -118,7 +127,39 @@ class Sweep:
                 self._complete_memo[day] = (sig, ok)
             if ok:
                 out.append(day)
+        if self.source != "files":
+            out = self._add_db_days(out, now_ist, today, by_id, done)
         return sorted(out)
+
+    def _add_db_days(self, out: List[str], now_ist, today: str, by_id: Optional[dict], done: Optional[set]) -> List[str]:
+        """Days judged on the tick log: all of them (SWEEP_SOURCE=db) or only those without a complete recording (auto)."""
+        have = set(out) if self.source == "auto" else set()
+        self._db_days = set()
+        if self.source == "db":
+            out = []
+        try:
+            days = asyncio.run(dbsource.list_days(self.ticks_dsn))
+            for day in days:
+                if day in have or (self.only_days and day not in self.only_days):
+                    continue
+                if day == today and (now_ist.hour, now_ist.minute) < (15, 41):
+                    continue                                # the session is still running
+                if by_id is not None and done is not None and all((cid, day) in done for cid in by_id):
+                    continue
+                ok, why = asyncio.run(dbsource.day_status(self.ticks_dsn, day))
+                if ok:
+                    out.append(day)
+                    self._db_days.add(day)
+                else:
+                    log(f"day {day}: tick log not usable ({why})")
+        except Exception:                                                            # noqa: BLE001
+            log("tick-log day check failed:\n" + traceback.format_exc())
+        return out
+
+    def _cache_current(self, day: str) -> bool:
+        if day in self._db_days:
+            return dbsource.cache_is_current(self.cache_dir, day)
+        return daydata.cache_is_current(self.cache_dir, self.feed_dir, day)
 
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
@@ -177,7 +218,7 @@ class Sweep:
 
     def _disk_blocks(self, day: str) -> bool:
         """True if `day` needs a cache build and there is not enough free disk for one."""
-        if daydata.cache_is_current(self.cache_dir, self.feed_dir, day):
+        if self._cache_current(day):
             return False
         free = shutil.disk_usage(self.cache_dir).free if os.path.isdir(self.cache_dir) else 1 << 60
         return free < MIN_FREE_FOR_BUILD
@@ -190,8 +231,9 @@ class Sweep:
                 return                    # an empty/unmounted feed dir must never wipe every cache
             for f in glob.glob(os.path.join(self.cache_dir, "day-*")):
                 m = re.match(r"day-(\d{4}-\d{2}-\d{2})\.", os.path.basename(f))
-                if m and m.group(1) not in have:
+                if m and m.group(1) not in have and not dbsource.cache_is_from_db(self.cache_dir, m.group(1)):
                     os.remove(f)
+            dbsource.prune_old_db_caches(self.cache_dir)
         except OSError:
             pass
 
@@ -202,15 +244,16 @@ class Sweep:
         pool = cf.ProcessPoolExecutor(max_workers=self.workers, mp_context=self.ctx, initializer=_init_worker,
                                       max_tasks_per_child=1)
         try:
-            if not daydata.cache_is_current(self.cache_dir, self.feed_dir, day):
+            if not self._cache_current(day):
                 free = shutil.disk_usage(self.cache_dir).free if os.path.isdir(self.cache_dir) else 1 << 60
                 if free < MIN_FREE_FOR_BUILD:
                     # the recorder pauses (and the day is lost) below its own 10 GB guard: never eat into it
                     log(f"day {day}: only {free / 1024 ** 3:.1f} GB free - not building the day cache now")
                     return False
-                log(f"day {day}: building day cache")
+                log(f"day {day}: building day cache" + (" from the tick log" if day in self._db_days else ""))
                 try:
-                    await loop.run_in_executor(pool, build_cache_task, self.feed_dir, day, self.cache_dir)
+                    await loop.run_in_executor(pool, build_cache_task, self.feed_dir, day, self.cache_dir,
+                                               self.ticks_dsn if day in self._db_days else None)
                 except Exception:                                                    # noqa: BLE001
                     self.failures[("__cache__", day)] = self.failures.get(("__cache__", day), 0) + 1
                     log(f"day {day}: cache build FAILED\n{traceback.format_exc()}")

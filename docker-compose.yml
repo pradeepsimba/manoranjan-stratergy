@@ -111,6 +111,10 @@ services:
       SWEEP_COMBOS: ${SWEEP_COMBOS:-stage1}
       SWEEP_SAVE_TRADES: ${SWEEP_SAVE_TRADES:-1}
       SWEEP_IDLE_S: ${SWEEP_IDLE_S:-300}
+      # 2026-12-26: where the replay days come from. files (default) = only the recorder's files; auto = the file when the
+      # day's recording is complete, else the feeder's tick log (app_info_history, every tick since 2026-12-26); db = tick log only.
+      SWEEP_SOURCE: ${SWEEP_SOURCE:-files}
+      SWEEP_TICKS_DSN: ${SWEEP_TICKS_DSN:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

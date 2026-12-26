@@ -1,3 +1,5 @@
+> **2026-12-26 11:00 UTC (edited, NOT rebuilt; needs `sweep` only if you set `SWEEP_SOURCE`):** the replay can now build a day from the feeder tick log (`app/replay/dbsource.py`, `SWEEP_SOURCE=files|auto|db`, default files = unchanged). Dec 24 test: same bars within ~1 point (index) / 0 (stocks), same max scores, 0 trades both ways. Details in PROGRESS.md.
+
 > **2026-12-26 02:23 UTC (edited, NOT rebuilt; needs `app` and `feed-recorder`):** a direct-feed line with a list/object `stock_symbol` ended the whole feed session; only that line is affected now. Fake-server test; 12-22 replay identical.
 
 > **DAMAGED DAY CACHE 2026-12-26 01:57 UTC (edited, NOT rebuilt; needs `sweep`; fake-pool test fails before / passes after):** a day cache that cannot be unpickled now loses its sidecar and is rebuilt (before: every run failed, on every start). `MemoryError`/`OSError` keep it.
