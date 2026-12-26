@@ -227,6 +227,8 @@ async def list_days(dsn: str, since_days: int = 8) -> List[str]:
 def build_day_cache(dsn: str, day: str, cache_dir: str, log=print) -> str:
     """Rebuild the day cache of `day` from the tick log (same file format as `daydata.build_day_cache`). Atomic."""
     t0 = time.time()
+    if os.path.exists(daydata.cache_path(cache_dir, day)) and not cache_is_from_db(cache_dir, day):
+        raise RuntimeError(f"day {day}: a cache built from the recording exists - not replacing it with the tick log")
     universe = daydata._universe_symbols()
     index_syms = {cfg.BN_INDEX_TOKEN, cfg.NF_INDEX_TOKEN}
     opt_prefixes = (cfg.BN_OPTION_UNDERLYING, cfg.NF_OPTION_UNDERLYING)
@@ -284,16 +286,28 @@ def cache_is_from_db(cache_dir: str, day: str) -> bool:
         return False
 
 
-def prune_old_db_caches(cache_dir: str, keep_days: int = 30) -> None:
-    """DB-built caches are the only copy of their day (the tick log forgets after ~4 days): keep them, but not for ever."""
-    limit = time.time() - keep_days * 86400
-    for sig in glob.glob(os.path.join(cache_dir, "day-*.sig.json")):
-        m = re.match(r"day-(\d{4}-\d{2}-\d{2})\.sig\.json$", os.path.basename(sig))
-        if not m or not cache_is_from_db(cache_dir, m.group(1)):
-            continue
-        try:
-            if os.path.getmtime(sig) < limit:
-                for f in glob.glob(os.path.join(cache_dir, f"day-{m.group(1)}.*")):
-                    os.remove(f)
-        except OSError:
-            pass
+def cache_is_file_built(cache_dir: str, day: str) -> bool:
+    """True if a valid cache built from a recording (not the tick log) exists for `day` and fits the current
+    stock list. It stays usable after its recording file has been pruned away."""
+    try:
+        if not os.path.exists(daydata.cache_path(cache_dir, day)):
+            return False
+        with open(daydata._sig_path(cache_dir, day)) as f:
+            d = json.load(f)
+        return (isinstance(d, dict) and not d.get("db") and bool(d.get("src")) and d.get("v") == daydata.CACHE_VERSION
+                and d.get("u") == sorted(daydata._universe_symbols()))
+    except Exception:                                                      # noqa: BLE001
+        return False
+
+
+def prune_old_caches(cache_dir: str, keep_days: int = 30) -> None:
+    """Day caches may be the only copy of their day (the recording or the tick log is gone): delete them by AGE
+    (the day in the file name), never because their source disappeared."""
+    limit = (datetime.now(IST) - timedelta(days=keep_days)).strftime("%Y-%m-%d")
+    for f in glob.glob(os.path.join(cache_dir, "day-*")):
+        m = re.match(r"day-(\d{4}-\d{2}-\d{2})\.", os.path.basename(f))
+        if m and m.group(1) < limit:
+            try:
+                os.remove(f)
+            except OSError:
+                pass

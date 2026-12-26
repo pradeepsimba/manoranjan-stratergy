@@ -129,7 +129,24 @@ class Sweep:
                 out.append(day)
         if self.source != "files":
             out = self._add_db_days(out, now_ist, today, by_id, done)
-        return sorted(out)
+        return sorted(set(out) | set(self._orphan_days(by_id, done)))
+
+    def _orphan_days(self, by_id: Optional[dict], done: Optional[set]) -> List[str]:
+        """Days whose recording is gone but whose exact day cache is still valid: they stay sweepable (new combinations)."""
+        have = set(feedlog.list_days(self.feed_dir))
+        out = []
+        for f in glob.glob(os.path.join(self.cache_dir, "day-*.pkl")):
+            m = re.match(r"day-(\d{4}-\d{2}-\d{2})\.pkl$", os.path.basename(f))
+            if not m or m.group(1) in have:
+                continue
+            day = m.group(1)
+            if self.only_days and day not in self.only_days:
+                continue
+            if by_id is not None and done is not None and all((cid, day) in done for cid in by_id):
+                continue
+            if dbsource.cache_is_file_built(self.cache_dir, day):
+                out.append(day)
+        return out
 
     def _add_db_days(self, out: List[str], now_ist, today: str, by_id: Optional[dict], done: Optional[set]) -> List[str]:
         """Days judged on the tick log: all of them (SWEEP_SOURCE=db) or only those without a complete recording (auto)."""
@@ -142,6 +159,8 @@ class Sweep:
             for day in days:
                 if day in have or (self.only_days and day not in self.only_days):
                     continue
+                if dbsource.cache_is_file_built(self.cache_dir, day):
+                    continue                                # an exact cache from the recording is never replaced by a tick-log one
                 if day == today and (now_ist.hour, now_ist.minute) < (15, 41):
                     continue                                # the session is still running
                 if by_id is not None and done is not None and all((cid, day) in done for cid in by_id):
@@ -159,7 +178,10 @@ class Sweep:
     def _cache_current(self, day: str) -> bool:
         if day in self._db_days:
             return dbsource.cache_is_current(self.cache_dir, day)
-        return daydata.cache_is_current(self.cache_dir, self.feed_dir, day)
+        if daydata.cache_is_current(self.cache_dir, self.feed_dir, day):
+            return True
+        # recording pruned away: its exact cache is still the day's data
+        return not daydata.source_signature(self.feed_dir, day) and dbsource.cache_is_file_built(self.cache_dir, day)
 
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
@@ -224,16 +246,14 @@ class Sweep:
         return free < MIN_FREE_FOR_BUILD
 
     def _prune_cache(self) -> None:
-        """Delete day caches whose recording has been pruned away (they can no longer be rebuilt or extended)."""
+        """Delete day caches older than SWEEP_CACHE_KEEP_DAYS (default 30, as the recorder's files). Never because the
+        recording or the tick log is gone: the cache may be the only copy of that day."""
         try:
-            have = set(feedlog.list_days(self.feed_dir))
-            if not have:
-                return                    # an empty/unmounted feed dir must never wipe every cache
-            for f in glob.glob(os.path.join(self.cache_dir, "day-*")):
-                m = re.match(r"day-(\d{4}-\d{2}-\d{2})\.", os.path.basename(f))
-                if m and m.group(1) not in have and not dbsource.cache_is_from_db(self.cache_dir, m.group(1)):
-                    os.remove(f)
-            dbsource.prune_old_db_caches(self.cache_dir)
+            keep = max(1, int(os.environ.get("SWEEP_CACHE_KEEP_DAYS", "30")))
+        except ValueError:
+            keep = 30
+        try:
+            dbsource.prune_old_caches(self.cache_dir, keep)
         except OSError:
             pass
 

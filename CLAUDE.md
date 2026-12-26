@@ -1,3 +1,5 @@
+> **2026-12-26 (edited, NOT rebuilt; needs `sweep`):** `sweep` deleted day caches whose recording file was gone (would have wiped Dec 21-24 on Monday); now caches are removed only by age (`SWEEP_CACHE_KEEP_DAYS`, 30) and a cache without its recording stays usable. Fake-folder test; see PROGRESS.md.
+
 > **2026-12-26 11:00 UTC (edited, NOT rebuilt; needs `sweep` only if you set `SWEEP_SOURCE`):** the replay can now build a day from the feeder tick log (`app/replay/dbsource.py`, `SWEEP_SOURCE=files|auto|db`, default files = unchanged). Dec 24 test: same bars within ~1 point (index) / 0 (stocks), same max scores, 0 trades both ways. Details in PROGRESS.md.
 
 > **2026-12-26 02:23 UTC (edited, NOT rebuilt; needs `app` and `feed-recorder`):** a direct-feed line with a list/object `stock_symbol` ended the whole feed session; only that line is affected now. Fake-server test; 12-22 replay identical.
