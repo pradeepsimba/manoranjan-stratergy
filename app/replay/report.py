@@ -11,7 +11,6 @@ Reads only the sweep_* tables. Net = gross - modelled fees (same formula as the 
 from __future__ import annotations
 
 import asyncio
-import math
 import os
 import sys
 from datetime import date

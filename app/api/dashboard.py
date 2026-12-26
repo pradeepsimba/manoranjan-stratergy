@@ -18,7 +18,7 @@ import app.services.settings as settings
 from app.auth import COOKIE_NAME, is_logged_in, require_login
 from app.backtest.engine import run_backtest
 from app.backtest.signal_study import run_bn_leader_consensus_study
-from app.models import PositionStatus, closed_tail_closes, iv_lookback_closes
+from app.models import PositionStatus, iv_lookback_closes
 from app.services import bn_trade, nf_trade
 from app.services.historical_data import fetch_candles_for_date
 from app.services.settings import BN_FUNDS_KEY

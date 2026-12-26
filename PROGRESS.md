@@ -694,3 +694,10 @@ Read `direct_feed.py` (session/line handling), `historical_data.py` parsing, `re
 - `_build_payload` 3.9 ms and `_dumps_chunked` 10 ms per dashboard push (1/s, worker thread; 120 synthetic bars per
   symbol, `mano-sweep`, `AUTOPILOT/scratch/payprof/t.py`). Measured, not pursued.
 - Read `scripts/bn_smoke_test.py` against `backtest/data.py`/`engine.py`: calls match; not run.
+
+## 2026-12-26 05:07 UTC, batch deadimp: unused imports removed (cleanup, no rebuild needed for behaviour)
+- `app/api/dashboard.py`, `app/services/bn_trade.py`, `app/services/nf_trade.py`: unused `closed_tail_closes` import
+  (only named in comments). `app/replay/engine.py`: unused `sys`, `timedelta`. `app/replay/report.py`: unused `math`.
+- Verified: grep of all projects for re-export/patching; replay 2026-12-22 (1 trade) and 12-23 (0 trades) byte-identical
+  before/after; the edited modules import (throwaway `mano-sweep`, no network). Other strategy tests not run.
+- Backups: `backend_server_algo/AUTOPILOT/scratch/backups/20261226-0500-deadimp/manoranjan-stratergy/`.

@@ -30,7 +30,7 @@ from app.engine.bn_pricing import (
 )
 from app.engine.risk_guardrails import day_candle_color as _day_candle_color
 from app.engine.risk_guardrails import trading_window_description as _trading_window_description
-from app.models import BNSignal, BNTrade, PendingBNEntry, PositionStatus, TradingPhase, closed_tail_closes, iv_lookback_closes
+from app.models import BNSignal, BNTrade, PendingBNEntry, PositionStatus, TradingPhase, iv_lookback_closes
 from app.services import option_prices
 from app.state import get_state
 
