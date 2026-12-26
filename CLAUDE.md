@@ -1,3 +1,23 @@
+> **2026-12-26 02:23 UTC (edited, NOT rebuilt; needs `app` and `feed-recorder`):** a direct-feed line with a list/object `stock_symbol` ended the whole feed session; only that line is affected now. Fake-server test; 12-22 replay identical.
+
+> **DAMAGED DAY CACHE 2026-12-26 01:57 UTC (edited, NOT rebuilt; needs `sweep`; fake-pool test fails before / passes after):** a day cache that cannot be unpickled now loses its sidecar and is rebuilt (before: every run failed, on every start). `MemoryError`/`OSError` keep it.
+
+> **2026-12-26 00:47 UTC (edited, NOT rebuilt; needs `feed-recorder`, which `docker.sh --deploy` does not recreate):** the recorder could write a marker before a feed line received earlier, so a graceful restart could end a segment with a line after `recorder_stop` and `day_status` rejected the day (`feedlog.py`). Temp-file test fails before / passes after.
+
+> **2026-12-25 23:43 UTC (edited, NOT rebuilt; needs `app`):** a dashboard browser that stopped reading kept uvicorn from ever running the lifespan shutdown (ended by SIGKILL); the Dockerfile CMD now has `--timeout-graceful-shutdown 3` (keep it + the 3 s write wait + ~2 s feed close inside Docker's 10 s grace). Real app + throwaway Postgres: before still running at 30 s, after exit 3.2 s; with a write in flight (fake DB) 8.2 s.
+
+> **2026-12-25 21:16 UTC (edited, NOT rebuilt; needs `app`):** the leader-consensus alert ignores bars from an earlier day (it could fire at the open from yesterday's last bars). Fake-state test; 12-22 replay identical.
+
+> **2026-12-25 20:41 UTC (edited, NOT rebuilt; needs `app`):** a non-JSON error reply showed a JSON parser message on the order form, Settings, backtest and candle date; `util.js` `readJson` now reports `HTTP <status>`. Fake-DOM test; not tried in a browser.
+
+> **2026-12-25 20:39 UTC (edited, NOT rebuilt; needs `app`):** after a disconnect, a still-queued render no longer repaints the socket badge green (`dashboard.js?v=65`). Stub-socket test; not tried in a browser.
+
+> **2026-12-25 ~20:40 UTC (edited, NOT rebuilt; needs `app`):** Export CSV is hidden once a new backtest starts (`dashboard.js?v=64`); a failed P&L report clears the old figures (`pnlReport.js?v=2`). Fake-DOM test; not tried in a browser.
+
+> **2026-12-25 18:45 UTC (edited, NOT rebuilt; needs `app`):** (1) backtest: `_basket_recent_at` copies only today's bars, not the whole history (same trades; 40 days with 250 loaded 10.2 -> 0.8 s on synthetic bars); (2) the BN signal study pages the leader history (`max_pages=40`), it silently used only the first ~1000 bars per stock. 12-22 replay byte-identical.
+
+> **2026-12-25 17:47 UTC (edited, NOT rebuilt; needs `app`):** the diagnostics carry `itm_ce_strike`/`itm_pe_strike` (payload `itmCeStrike`/`itmPeStrike`) so the Entry ITM line names each premium's own strike (`?v=63`).
+
 > **2026-12-25 04:24 UTC (edited, NOT rebuilt; needs `app`):** the BN signal study counts a signal only when the next recorded index bar is exactly 5 minutes later (`signal_study.py`).
 
 > **2026-12-25 04:20 UTC (edited, NOT rebuilt; needs `app`):** `save_position` now reports success if its insert committed but the reply was lost (also on the last retry), and skips an identical entry in any status, not only OPEN. `fail_backtest_run` only changes a `running` run.

@@ -108,7 +108,7 @@ function loadStockCandlesForDate(dateStr, ids) {
   const request = ++_dateRequest[panel];
 
   fetch(`/api/stock-candles/${panel}?for_date=${encodeURIComponent(dateStr)}`)
-    .then(r => r.json().then(body => ({ ok: r.ok, body })))
+    .then(r => readJson(r).then(body => ({ ok: r.ok, body })))
     .then(({ ok, body }) => {
       if (request !== _dateRequest[panel]) return;
       if (!ok) {

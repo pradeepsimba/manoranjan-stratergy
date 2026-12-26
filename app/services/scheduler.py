@@ -1920,6 +1920,7 @@ class SchedulerService:
                 "bnBullish": d.bn_bullish, "bnBearish": d.bn_bearish,
                 "noTradeReason": d.no_trade_reason, "itmStrike": d.itm_strike,
                 "itmPremium": d.itm_premium, "itmIv": d.itm_iv,
+                "itmCeStrike": d.itm_ce_strike, "itmPeStrike": d.itm_pe_strike,
                 "itmCePremium": d.itm_ce_premium, "itmPePremium": d.itm_pe_premium,
                 "cooldownOk": d.cooldown_ok, "cooldownMs": d.cooldown_ms, "sidewaysOk": d.sideways_ok,
                 "dirCountOk": d.dir_count_ok, "qtySurgeOk": d.qty_surge_ok,

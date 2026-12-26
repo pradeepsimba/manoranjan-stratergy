@@ -76,7 +76,8 @@ function render(d) {
   const lbEl = document.getElementById('last-bar-time');
   if (lbEl) lbEl.textContent = (d.entryLoop && d.entryLoop.time) ? `Last bar ${d.entryLoop.time.substring(11,16)}` : 'Live';
 
-  setStatus('ws',  d.wsStatus  || '—', d.wsStatus  === 'WS Connected' ? 'green' : 'red');
+  // Only over an open socket: a frame still queued when it closed must not repaint "Disconnected".
+  if (ws.readyState === 1) setStatus('ws',  d.wsStatus  || '—', d.wsStatus  === 'WS Connected' ? 'green' : 'red');
   setStatus('api', d.apiStatus || '—', d.apiStatus === 'API OK'        ? 'green' : 'red');
 
   const phase = d.phase || '—';
@@ -205,7 +206,10 @@ function renderTrade(t, ids, diag, pendingEntry) {
     // is a synthetic preview of the strategy's own (ITM, offset) entry.
     if (diag && diag.itmStrike != null) {
       empty.innerHTML = `No active trade.<br><span class="muted-text">`
-        + `Entry ITM ${diag.itmStrike} — CE ₹${fmt2(diag.itmCePremium)} / PE ₹${fmt2(diag.itmPePremium)}`
+        // CE and PE are priced at different strikes (spot -/+ offset): name each beside its premium.
+        + (diag.itmCeStrike != null && diag.itmPeStrike != null
+          ? `Entry ITM — CE ${diag.itmCeStrike} ₹${fmt2(diag.itmCePremium)} / PE ${diag.itmPeStrike} ₹${fmt2(diag.itmPePremium)}`
+          : `Entry ITM ${diag.itmStrike} — CE ₹${fmt2(diag.itmCePremium)} / PE ₹${fmt2(diag.itmPePremium)}`)
         + (diag.itmIv != null ? ` (IV ${(diag.itmIv * 100).toFixed(1)}%)` : '')
         + `</span>`;
     } else {
@@ -726,6 +730,7 @@ function runBacktest() {
   }
 
   const seq = ++_btViewSeq;
+  setExportBtn(null);   // the view is cleared: don't keep offering the previous run's CSV
   setBtStatus('running…', 'yellow');
   setRunBtn(true);
   document.getElementById('bt-summary').innerHTML = '';
@@ -743,7 +748,7 @@ function runBacktest() {
     headers: { 'Content-Type': 'application/json' },
     body:    JSON.stringify(body),
   })
-    .then(r => r.json())
+    .then(readJson)
     .then(d => {
       if (!d.run_id) throw new Error(d.detail || 'no run_id');
       // a history run was opened while this one was starting: leave that view alone
@@ -771,7 +776,7 @@ function startPolling(runId) {
 function pollBacktest(runId) {
   fetch(`/api/backtest/${runId}`)
     .then(async r => {
-      const run = await r.json();
+      const run = await readJson(r);
       if (runId !== _activePollRun) return;
       if (!r.ok || !run || !['running', 'done', 'error'].includes(run.status)) {
         throw new Error((run && run.detail) || r.statusText || 'bad response');
@@ -1028,7 +1033,7 @@ function loadRun(runId) {
   }
   fetch(`/api/backtest/${runId}`)
     .then(async r => {
-      const run = await r.json();
+      const run = await readJson(r);
       if (seq !== _btViewSeq) return;
       if (!r.ok || !run || run.status !== 'done') {
         throw new Error((run && (run.detail || run.error)) || 'run not available');

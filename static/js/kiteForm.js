@@ -88,9 +88,9 @@ function kiteSubmitOrder(ids) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ direction: _kiteType[key] }),
   })
-    .then(r => r.json().then(body => ({ ok: r.ok, body })))
+    .then(r => readJson(r).then(body => ({ ok: r.ok, body })))
     .then(({ ok, body }) => {
-      if (!ok) { _setKiteStatus(ids, `Order rejected: ${body.detail || 'unknown error'}`); return; }
+      if (!ok) { _setKiteStatus(ids, `Order ${body.unreadable ? 'failed' : 'rejected'}: ${body.detail || 'unknown error'}`); return; }
       _setKiteStatus(ids,
         `${body.direction} ${body.strike}${body.optionType} @ premium ₹${Number(body.entryPremium).toFixed(2)} ` +
         `(index ${Number(body.entryIndexPrice).toFixed(2)}) — order ${body.orderId}`
@@ -118,7 +118,7 @@ function resetFunds() {
   const btn = document.getElementById('reset-funds-btn');
   if (btn) btn.disabled = true;
   fetch('/api/reset-funds', { method: 'POST' })
-    .then(r => r.json().then(body => ({ ok: r.ok, body })))
+    .then(r => readJson(r).then(body => ({ ok: r.ok, body })))
     .then(({ ok, body }) => {
       if (!ok) { toast(`Reset failed: ${body.detail || 'unknown error'}`, 'err'); return; }
       window._lastFunds = body.funds;
@@ -137,7 +137,7 @@ function manualExit(ids) {
   _kiteSetSubmitting(ids, true);
   _setKiteStatus(ids, 'Exiting…');
   fetch(ids.exitUrl, { method: 'POST' })
-    .then(r => r.json().then(body => ({ ok: r.ok, body })))
+    .then(r => readJson(r).then(body => ({ ok: r.ok, body })))
     .then(({ ok, body }) => {
       if (!ok) { _setKiteStatus(ids, `Exit failed: ${body.detail || 'unknown error'}`); return; }
       const pnl = Number(body.pnl);

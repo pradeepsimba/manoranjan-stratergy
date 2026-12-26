@@ -232,8 +232,15 @@ class FeedLogWriter:
                     pending = None
             # write in receive-time order: whichever of the next marker / next feed line is older goes first
             marker = self._markers[0] if self._markers else None
+            if marker is not None and pending is None:
+                # A line received before this marker may have arrived since the get() above gave up.
+                try:
+                    pending = self._q.get_nowait()
+                except queue.Empty:
+                    pass
             item, is_marker = None, False
-            if marker is not None and (pending is None or marker[0] <= pending[0]):
+            # same millisecond: the line first, or `recorder_stop` / `session_end` would not end its segment
+            if marker is not None and (pending is None or marker[0] < pending[0]):
                 item, is_marker = self._markers.popleft(), True
             elif pending is not None:
                 item, pending = pending, None

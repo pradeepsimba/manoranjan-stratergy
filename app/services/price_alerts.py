@@ -20,10 +20,14 @@ Purely informational, exactly like the client-side version it replaces —
 never touches evaluate_entry/evaluate_exit, never feeds a trading decision.
 """
 
+from datetime import datetime
 from typing import Dict, List
+from zoneinfo import ZoneInfo
 
 import app.config as cfg
 from app.state import AppState
+
+_IST = ZoneInfo("Asia/Kolkata")
 
 # Edge-trigger state, keyed "BankNifty:up"/"BankNifty:down"/"Nifty 50:up"/...
 # — module-level, not locked: only ever touched from the tick loop running on
@@ -49,8 +53,11 @@ def _leader_results(st: AppState, leader_stocks: Dict[str, str],
     Per leader stock: does its CURRENT (possibly still-forming) 5m bar's
     |close-open| move cross its own configured points threshold, and which
     direction — the exact same live-bar check static/js/alerts.js's
-    checkPriceAlerts used to make client-side.
+    checkPriceAlerts used to make client-side. A bar from an earlier day is
+    not current: at the open, before a stock's first tick, its last bar is
+    still the previous session's.
     """
+    today = datetime.now(_IST).strftime("%Y-%m-%d")
     results: List[dict] = []
     for name, token in leader_stocks.items():
         attr = price_alert_attr.get(name)
@@ -60,7 +67,7 @@ def _leader_results(st: AppState, leader_stocks: Dict[str, str],
         with st.candle_lock(token):
             candles = st.candles_5m.get(token)
             candle = candles[-1] if candles else None
-        if not candle or not candle.open or not candle.close:
+        if not candle or not candle.open or not candle.close or candle.start_time[:10] != today:
             continue
         move = abs(candle.close - candle.open)
         direction = "up" if candle.close > candle.open else ("down" if candle.close < candle.open else None)

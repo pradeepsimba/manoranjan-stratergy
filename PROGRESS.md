@@ -2,6 +2,85 @@
 
 Files with uncommitted changes before pass 6 started (2026-12-24 15:23 UTC): none.
 
+## 2026-12-25 23:43 UTC, batch wsstop: 1 fix (edited, NOT rebuilt; needs `app`)
+- `Dockerfile` CMD: added `--timeout-graceful-shutdown 3`. A dashboard socket whose browser stopped reading kept
+  uvicorn at "Waiting for connections to close", so the lifespan shutdown (`scheduler.stop()`, DB close) never ran and
+  only Docker's SIGKILL ended the container. Worst case now: 3 s here + 3 s write wait + ~2 s feed close, then the DB
+  close, under the 10 s default grace (first tried 5 s, which left no room for the last two).
+- Also now cancelled after 3 s at shutdown: any HTTP request still running (before: waited for, up to the SIGKILL).
+- Tested: real app + the Dockerfile's CMD, throwaway Postgres on an internal network, logged-in socket never read
+  (small send buffer set by sysctl). Before: still running 30 s after SIGTERM, lifespan not run. After: exit 3.23 s,
+  "Application shutdown complete". No client / healthy buffers (small harness): ~0.1-0.2 s. No app code changed, so no
+  replay run. Not tested through nginx or in the live container.
+- Stalled socket + a 2 s tracked write in flight when `stop()` begins + 2 s fake feed close (real `dashboard_ws`,
+  `SchedulerService.stop()`, fake DB, `both.py`): 3/3 write saved, exit 8.13-8.18 s.
+- By reading: manual order/exit saves are tracked writes, but a request cancelled at 3 s during a DB stall skips the
+  save and its rollback (`CancelledError`): the entry is never stored, or the row stays `OPEN`. Paper trading; before,
+  a stall past 10 s ended the same way by SIGKILL.
+- Scripts: `AUTOPILOT/scratch/wsstop/` (`h.py`, `e2e.sh`, `both.py`). Backup: `AUTOPILOT/scratch/backups/20261225-2341-wsstop/`.
+
+## 2026-12-25 20:41 UTC, batch uistub: 1 fix (edited, NOT rebuilt; needs `app`)
+- `static/js/util.js` new `readJson`; used by `kiteForm.js` (3), `breakout.js` (1), `dashboard.js` (3), `settings.js` (3).
+  A non-JSON error reply (plain 500, proxy 502 page) showed `Unexpected token '<' ... is not valid JSON` instead of the
+  failure; now `HTTP <status>`. A successful reply and JSON errors read as before; an unreadable order reply still says
+  "Order failed" (not "rejected": it may have been placed). Cache versions bumped in `index.html`, `settings.html`,
+  `pnl-report.html`.
+- Tested (node:22, no network, fake DOM, not a browser), final files: `AUTOPILOT/scratch/uistub/more.js` (Settings load,
+  save, CSV import, backtest start, open old run, candle date; 502 HTML reply) 0/6 on the backup copy, 6/6 now;
+  `uistub/err.js` (order form) 6/6; `uistub/t.js` 18/18; `node --check` ok on all JS. `wsbadge`, `expbtn`,
+  `settingsrace` passed with `readJson` loaded (they load one script alone). The backtest poll path has no test of its
+  own. Replay not run (static files only).
+- Also run under stubs, holds: `alerts.js`, `sw.js` (passthrough), `kiteForm.js` double submit and active-trade block.
+- Backup: `backend_server_algo/AUTOPILOT/scratch/backups/20261225-204055/manoranjan-stratergy/`.
+
+## 2026-12-25 20:39 UTC, batch recheck: 1 fix (edited, NOT rebuilt; needs `app`)
+- `static/js/dashboard.js` `render`: the `ws` badge is set only while the socket is open. A frame queued in
+  `requestAnimationFrame` when the socket closed repainted "Disconnected" to green "WS Connected"; it stayed until the
+  next socket event (hidden tabs hold such a frame). The rest of the frame (panels, trade log) still renders.
+  `index.html` `dashboard.js?v=64` -> `65`.
+- Tested (node:22, no network, stub socket/DOM, not a browser): `backend_server_algo/AUTOPILOT/scratch/wsbadge/t.js`
+  2 FAIL before, 6/6 PASS after; `expbtn/t.js` still passes; `node --check` ok. Replay not run (static files only).
+- Backup: `backend_server_algo/AUTOPILOT/scratch/backups/20261225-2038-wsbadge/manoranjan-stratergy/`.
+- Also, no edit: dashboard socket manager with fake sockets (one hung, one raising, one leaving mid-send, one added
+  mid-send; `scratch/dashsock/t.py`, image `mano-sweep`): healthy clients got their broadcasts, bad ones dropped and
+  closed, no close task left. PASS.
+
+## 2026-12-25 20:28 UTC, batch lfrows: two page fixes (edited, NOT rebuilt; needs `app`)
+- `static/js/dashboard.js` `runBacktest`: now calls `setExportBtn(null)`. Export CSV kept offering the previous run
+  while a new one ran, failed, or did not start. `index.html` `dashboard.js?v=63` -> `64`.
+- `static/js/pnlReport.js`: a failed load left the previous date's totals and trades under the newly picked date; the
+  three panels are now hidden (toast unchanged). `pnl-report.html` `pnlReport.js?v=1` -> `2`.
+- Tested (node:22, no network, fake DOM, not a browser): `AUTOPILOT/scratch/expbtn/t.js` 4 FAIL before, all pass after;
+  `btrace/t.js` passes; `node --check` ok. Replay not run (static files only).
+- Backup: `backend_server_algo/AUTOPILOT/scratch/backups/20261225-2035-expbtn/manoranjan-stratergy/static/`.
+- NOT tested (read only): the dashboard socket lifecycle, `alerts.js`, `kiteForm.js`, `sw.js`.
+
+## 2026-12-25 19:35 UTC (batch verify6): verification and two leads closed, no source edit
+- Closes the "Postgres not re-run" note of batch savepos: the CURRENT `app/services/database.py` (with the 2 s cap on
+  `_entry_stored`) on a throwaway `postgres:18` without network: `lastfix/t.py`, `lostack/t.py`, `t2.py`, `pgv/bt.py`,
+  `entrysave/t.py` all 0 FAIL (`backend_server_algo/AUTOPILOT/scratch/entrynow/run.sh`). The 2 s cap itself was only
+  exercised against the fake pool.
+- TCP `DirectFeedClient` skips only `hb`: `DirectFeedServer` writes only heartbeats, snapshots and candles, so no other
+  line can count as a tick. By reading.
+- Non-finite dashboard values: by reading only. Read `compute_wobi`, session VWAP and its deviation, BN and NF IV,
+  `black_scholes`, breakout/S-R and weighted signal, `_build_payload` (no divisions there). Divisions are guarded or are
+  plain Python floats (they raise, not yield NaN). Limit: assumes finite input candles; `_parse_candles` has no
+  `isfinite` check and relies on the backend's strict JSON never sending NaN.
+- `_display_cache` never hits with `_DISPLAY_REFRESH_S = 0.0`: inactive by the user's 2026-12-23 setting; kept.
+
+## 2026-12-25 17:47 UTC (batch strat2): 2 items (edited, NOT rebuilt; needs `app`)
+1. Trade panel, no open trade: "Entry ITM <strike>" printed ONE strike beside the CE and PE premiums, which are priced at
+   different strikes (spot -/+ offset). The payload now also carries `itmCeStrike`/`itmPeStrike` (additive) and the line
+   reads "CE <strike> ₹x / PE <strike> ₹y". Files: `app/models.py` (two display fields per diagnostic; its stale
+   "mirrors itm_ce_premium" comments corrected), `app/engine/{bn,nf}_entry_exit.py`, `app/services/scheduler.py`,
+   `static/js/dashboard.js`, `static/index.html` (`?v=63`). Verified: `scratch/strat2/t.js` (fake DOM, node:22)
+   FAIL before, PASS after; 12-22 replay byte-identical (1 trade, gross -87). Not checked in a browser.
+2. `app/services/historical_data.py` `_parse_candles`: comment claimed an absent OHLC key still defaults to 0.0; such a
+   candle is dropped. Comment fixed, unreachable defaults removed. Same output before/after on 7 inputs (`scratch/strat2/p.py`).
+- Scanned this batch, nothing found: `log_throttle`, `price_alerts`, `option_prices`, `option_expiries`, ladder/symbol/IV
+  memo keys, `dashboard_ws`, `direct_feed` run/session code, `auth.check_credentials`, `_load_all_historical`.
+- Backups: `backend_server_algo/AUTOPILOT/scratch/backups/20261225-1745-strat2/manoranjan-stratergy/`.
+
 ## 2026-12-25 04:32 UTC (batch sweepapply): low disk blocked cached sweep days (edited, NOT rebuilt; needs `sweep`)
 - Bug: under 12 GB free, `pass_once` kept picking the oldest pending day even when it needed a cache build, so newer
   days with a current cache never ran.
@@ -499,3 +578,119 @@ replay/{engine,feedlog,recorder,daydata,sweep}.py.
   the real archive; how many gaps it holds is unknown. No speed change.
 - Backup: `backend_server_algo/AUTOPILOT/scratch/backups/20261225-sigstudy/manoranjan-stratergy/app/backtest/signal_study.py`
   (written with the editor, `cmp` identical before the edit; `cp` is refused here). No backup of this file or `CLAUDE.md`.
+
+## 2026-12-25 18:40 UTC, batch strat3, item 1 (edited, NOT rebuilt; needs `app`): backtest basket slice
+- `app/backtest/engine.py` `_basket_recent_at`: copied each basket stock's WHOLE history up to the bar; only today's
+  bars are read (session VWAP, last close). Now slices from the day's first bar.
+- Verified (synthetic bars, image `mano-sweep`, `../backend_server_algo/AUTOPILOT/scratch/btslice/bench.py`): 40 days
+  with 250 days loaded 10.19 s -> 0.82 s (simulate step only, not fetch or process start); all 120 of 120 days: same
+  trade hash (775 trades), 4.94 -> 2.49 s. The live app and replay do not use this function.
+- Backup: `backend_server_algo/AUTOPILOT/scratch/backups/20261225-1840-strat3/manoranjan-stratergy/app/backtest/engine.py` (under the workspace root).
+
+## 2026-12-25 18:41 UTC, batch strat3, item 2 (edited, NOT rebuilt; needs `app`): signal study saw only the first ~13 sessions
+- `app/backtest/signal_study.py` fetched leader history without paging; the backend caps each stock at 1000 rows from
+  `from_date`, so on a longer archive the later days had no leader data and were silently not counted.
+  `fetch_indicator_history` (`app/services/historical_data.py`) gained `max_pages` (default 1 = same request as before);
+  the study passes 40. Study counts and win rates can change on an archive longer than 13 sessions.
+- Verified: `../backend_server_algo/AUTOPILOT/scratch/sigpage/t.py` (mock backend, 30 days): bars with leader data
+  987 of 2220 before, 2220 of 2220 after; a default call is still one un-paged request. Not run against the real backend.
+- Backups: under `backend_server_algo/AUTOPILOT/scratch/backups/20261225-1840-strat3/manoranjan-stratergy/app/`.
+
+2026-12-25 18:45 UTC, batch strat3, items 1-2: 12-22 replay byte-identical before and after
+(`../backend_server_algo/AUTOPILOT/scratch/replaydet/strat3-before.json` / `strat3-after.json`). The replay does not
+exercise either changed path.
+
+## 2026-12-25 19:33 UTC, batch ui5 - read only, NO source edits (by reading, nothing run)
+`services/market_data.py` (all), `scheduler.py` `_persist_closed_exit`, `_restore_from_db`, `_run_eod`, `_close_day`,
+`database.py` `update_position_exit`, `upsert_daily_stats`. Nothing new provable; leads updated in BACKLOG.md.
+
+## 2026-12-25 19:56 UTC, batch kotak2 - read only, NO edits
+`app/services/direct_feed.py` re-read in full: nothing provable.
+
+## 2026-12-25 20:09 UTC, batch catchoverlap: read only, no source edit
+`app/replay/recorder.py` and `history.py` read in full: nothing provable.
+
+## 2026-12-25 20:35 UTC, batch listen1: read only, NO source edits
+Read `static/js/alerts.js`, `static/js/kiteForm.js`, `static/sw.js`; alert stock names match `config.py`, manual-exit reply
+fields match `api/dashboard.py`. Nothing provable. Not run.
+
+## 2026-12-25 21:16 UTC, batch dayalert (needs `app` rebuild)
+- `app/services/price_alerts.py` `_leader_results`: only bars dated today (IST) count. Before, a browser open when the
+  engine opened (no tick yet) got the leader alert from the previous session's 15:25 bars.
+- Verified: `../backend_server_algo/AUTOPILOT/scratch/dayalert/t.py` FAIL (yesterday's bars alerted 6/6) -> PASS
+  (none; today's still alert). 12-22 replay byte-identical (the replay has no browser client, so it does not run this
+  function). Not seen in a browser or run live.
+- Backup: `../backend_server_algo/AUTOPILOT/scratch/backups/20261225-211438/manoranjan-stratergy/app/services/price_alerts.py`
+- Tested, holds (no edit): day 2 history load raising or returning nothing leaves day 1 candles in memory; stocks with
+  no bar today add nothing to the BN basket score, and day colour is empty. Ran `_load_all_historical`,
+  `_process_tick`, `compute_basket_reading` with fakes (`../backend_server_algo/AUTOPILOT/scratch/loadfail/t.py`);
+  `_tick_entries` itself and NF scoring were not run.
+
+## 2026-12-25 22:20 UTC, batch ui8: no source edits
+- Run (fakes, `mano-sweep`, no network; `../backend_server_algo/AUTOPILOT/scratch/enginefake/t.py`, 0 fails): a raising
+  `_tick_entries` leaves the other stages running; BN and NF failed entry save = 3 attempts, one trade kept in memory;
+  a pending fill past the window is dropped; NF day-2 failed/empty history load does not score yesterday's bars.
+- Read only: `scheduler.py` 611-1230 and 1622-1750, `database.py` 100-200 (1-99 still unread), `api/dashboard.py` 1-80;
+  script `?v=` bumps all present. Still open: `backtest/engine.py` 1-45, `scripts/bn_smoke_test.py`.
+
+## 2026-12-25 22:56 UTC, batch b2245: tested, holds; NO source edits
+Real `settings.py` + export/import routes, fake DB (`mano-sweep`, no network): all 56 settings changed, exported,
+reset, imported, and reloaded as at startup: identical, none rejected. 12-22 replay runs (1 trade, gross -87).
+`_tick_entries` / `_tick_entries_nf` compared line by line: they differ only in BN/NF names and weekly/monthly symbol.
+Read `database.py` schema and `backtest/engine.py` header. Script: `../backend_server_algo/AUTOPILOT/scratch/b2245/rt.py`.
+
+## 2026-12-25 23:12 UTC, batch faicons: tested, holds; NO source edits
+Fake DB and clock, real routes, trade modules and scheduler stages, BN and NF (`mano-sweep`, no network;
+`../backend_server_algo/AUTOPILOT/scratch/cycle/t.py`, FAILED 0): manual entry, delayed auto exit, algo-style re-entry, manual exit while an auto exit is
+armed (one close), second manual exit refused, EOD with an open trade (funds = start + saved PnL, memory and DB),
+pending entry dropped at EOD. Not run: `evaluate_entry` / cooldown gate, real Postgres.
+
+## 2026-12-25 23:19 UTC, batch upatm: tested, holds; NO source edits
+Real `_tick_entries` / `_tick_entries_nf`, real `database.py` on a throwaway postgres:18, fake clock and candles
+(`mano-sweep`; `../backend_server_algo/AUTOPILOT/scratch/gate/t.py`, 16/16), BN and NF: blocked at 59.999 s of a 60 s
+cooldown and allowed at 60 s; a restart restores the last exit, trade count and daily P&L and stays blocked; with one
+slot left under the shared cap, both arm, only one fills, the other is cleared and not re-armed; EOD resets all of it.
+W-OBI, trend and flat-market filters were switched off in the test.
+
+## 2026-12-26 00:29 UTC, short read: no edit, nothing run
+Read `ws/dashboard_ws.py`, `services/option_prices.py`, `services/option_expiries.py`, `services/price_alerts.py`,
+`static/js/kiteForm.js`, `static/js/alerts.js`, the two dashboard push loops. Nothing proven.
+
+## 2026-12-26 00:47 UTC, batch snapgone - recorder line order (edited, NOT rebuilt; needs `feed-recorder`)
+- `app/replay/feedlog.py`, `FeedLogWriter._run`: a marker could be written BEFORE a feed line received before it (same
+  millisecond, or the line arriving between the empty `get()` and the marker check). After a graceful mid-day restart,
+  a line after `recorder_stop` makes `day_status` reject the day ("recorder crashed"). Now the line queue is re-read
+  when only a marker is in hand, and on the same millisecond the line goes first.
+- Verified (`AUTOPILOT/scratch/feedorder/`, image `mano-sweep`, temp files): both orderings FAIL before / PASS after;
+  two-segment day: `day_status` False before, `(True, 'ok')` after. 12-22 replay identical to the earlier baseline (the
+  replay does not run the writer, so this only shows the reader side is untouched). How often the race happened in real
+  recordings was not checked. `docker.sh --deploy` does not recreate `feed-recorder`.
+- Backup: `backend_server_algo/AUTOPILOT/scratch/backups/20261226-0047/manoranjan-stratergy/app/replay/feedlog.py`.
+
+## 2026-12-26 01:48 UTC, batch badcache - 1 item (edited, NOT rebuilt; needs `sweep`)
+- `app/replay/sweep.py` (`run_one`), `app/replay/daydata.py` (new `invalidate_cache`): a day cache with a damaged pickle but
+  an intact sidecar (for example after a power cut; reasoned, not seen in production) was treated as current: every
+  combination failed twice and the day was skipped on every start. A load failure other than `MemoryError`/`OSError` (those keep the cache)
+  now removes the sidecar, so the next pass rebuilds it; the existing 2-failure limit still applies.
+- Verified: `AUTOPILOT/scratch/badcache/t.py` (`mano-sweep`, no network, fake pool and DB): truncated and empty pickle
+  FAIL before (0 of 3 runs saved), PASS after; good and never-loadable cache unchanged. `sweep_test` pool tests pass.
+  12-22 replay byte-identical to `replaydet/strat3-after.json`.
+- Backup: `AUTOPILOT/scratch/backups/*-badcache/manoranjan-stratergy/app/replay/`.
+- Not pursued: `save_result` failing every time for one pair would repeat that day every pass, but no input that makes the
+  insert fail was found (by reading).
+
+## 2026-12-26 02:19 UTC, batch b12260158, by reading only: nothing proven, no edit, nothing run
+Read `direct_feed.py` (session/line handling), `historical_data.py` parsing, `replay/feedlog.py`, `replay/daydata.py`.
+
+## 2026-12-26 02:23 UTC, batch dfsym - 1 item (edited, NOT rebuilt; needs `app` and `feed-recorder`, which uses the same client)
+- `app/services/direct_feed.py` (both `_session`s): a live line with a list/object `stock_symbol` raised `TypeError` outside
+  the per-tick `try` and ended the whole feed session (reconnect; the lines behind it were not read). Only a string is now
+  recorded in `_last_tick_by_symbol`. Our feeder sends strings, so this was not seen in production.
+- Verified: `AUTOPILOT/scratch/dfsym/t.py` (`mano-sweep`, no network, fake TCP and web servers): FAIL before (delivered 1
+  of 2 good lines), PASS after. 12-22 replay byte-identical before/after (it does not run this code). Syntax ok.
+- Backup: `AUTOPILOT/scratch/backups/20261226-0222-dfsym/manoranjan-stratergy/app/services/`.
+
+## 2026-12-26 03:50 UTC, batch docfix: measured, no source edit
+- `_build_payload` 3.9 ms and `_dumps_chunked` 10 ms per dashboard push (1/s, worker thread; 120 synthetic bars per
+  symbol, `mano-sweep`, `AUTOPILOT/scratch/payprof/t.py`). Measured, not pursued.
+- Read `scripts/bn_smoke_test.py` against `backtest/data.py`/`engine.py`: calls match; not run.

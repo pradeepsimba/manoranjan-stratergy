@@ -334,6 +334,8 @@ def evaluate_entry(
         itm_strike=itm_ce_strike if reading.score >= 0 else itm_pe_strike,
         itm_premium=itm_ce_premium if reading.score >= 0 else itm_pe_premium,   # same side as itm_strike
         itm_iv=itm_iv,
+        itm_ce_strike=itm_ce_strike,
+        itm_pe_strike=itm_pe_strike,
         itm_ce_premium=itm_ce_premium,
         itm_pe_premium=itm_pe_premium,
         # momentum_ok/macd_dir/ema_bullish/ema_bearish/bn_bullish/bn_bearish

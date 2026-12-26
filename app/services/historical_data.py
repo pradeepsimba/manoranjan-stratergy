@@ -37,29 +37,18 @@ def _parse_candles(arr: list) -> List[Candle]:
     for n in arr:
         if not isinstance(n, dict):
             continue
-        # A vendor response with an OHLC key PRESENT but explicit JSON
-        # `null` (a realistic partial-data bar) used to make float(None)
-        # raise TypeError here uncaught — and since this whole function ran
-        # as one list comprehension with no per-candle guard, ONE malformed
-        # candle for ONE stock crashed _build_result entirely, dropping
-        # every OTHER stock's perfectly good data in the same batch (this
-        # app's BN/NF universes both fit in a single batch, so that meant
-        # the WHOLE historical refresh, not just one stock — found in
-        # review, 2026-09-23). A null price field is genuinely "no data for
-        # this bar", not "zero" — drop the candle rather than fabricate a
-        # 0.0 price that could pollute VWAP/IV downstream (session_vwap
-        # only skips on volume<=0, not on price validity). `.get(key, 0.0)`
-        # for a genuinely ABSENT key is unchanged/pre-existing behavior.
+        # An OHLC value that is missing or null is "no data for this bar", not zero: drop that one candle
+        # (a 0.0 price would pollute VWAP/IV), and never let it fail the rest of the batch.
         if any(n.get(k) is None for k in ("open", "close", "high", "low")):
             print(f"Historical fetch: skipping candle with null OHLC field: {n!r:.200}")
             continue
         try:
             out.append(Candle(
                 start_time=n.get("start_time", ""),
-                open=float(n.get("open", 0.0)),
-                close=float(n.get("close", 0.0)),
-                high=float(n.get("high", 0.0)),
-                low=float(n.get("low", 0.0)),
+                open=float(n["open"]),
+                close=float(n["close"]),
+                high=float(n["high"]),
+                low=float(n["low"]),
                 volume=float(n.get("volume", 0.0)) if n.get("volume") is not None else 0.0,
             ))
         except (TypeError, ValueError) as e:
@@ -290,6 +279,7 @@ async def fetch_indicator_history(
     days_back: int = 5,
     *,
     update_api_status: bool = True,
+    max_pages: int = 1,
 ) -> Dict[str, List[Candle]]:
     """update_api_status: see _fetch's own docstring — pass False for any
     caller other than the live scheduler's main historical load (e.g. the
@@ -302,7 +292,7 @@ async def fetch_indicator_history(
     if not stocks:
         return {}
     data = await _fetch_all(stocks, [interval], from_date, to_date,
-                            update_api_status=update_api_status)
+                            update_api_status=update_api_status, max_pages=max_pages)
     return {tok: node[interval] for tok, node in data.items() if interval in node}
 
 

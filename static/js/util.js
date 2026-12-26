@@ -13,6 +13,15 @@ function escHtml(s) {
                   .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+// A reply's JSON body. An error that is not JSON (a plain 500, a proxy's HTML
+// 502) yields {detail: 'HTTP <status>'} instead of a parser message.
+function readJson(r) {
+  return r.json().catch(e => {
+    if (r.ok) throw e;
+    return { detail: `HTTP ${r.status}`, unreadable: true };
+  });
+}
+
 // Light/dark theme flip — the boot snippet in each page's <head> applies the
 // persisted choice before first paint; this toggles and persists it.
 function toggleTheme() {

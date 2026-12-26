@@ -49,6 +49,10 @@ async function runPnlReport() {
     const data = await resp.json();
     renderPnlReport(data);
   } catch (e) {
+    // Don't leave another date's figures under the one now picked.
+    ['pnl-summary', 'pnl-trades-panel', 'pnl-empty'].forEach(function (id) {
+      document.getElementById(id).style.display = 'none';
+    });
     toast('Report failed: ' + e.message, 'err');
   } finally {
     btn.disabled = false;

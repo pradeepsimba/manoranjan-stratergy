@@ -122,8 +122,11 @@ async def run_bn_leader_consensus_study(
     # POST /api/signal-study/bn at any time); a vendor hiccup on THIS fetch
     # must not flip the live dashboard's "API" health badge, which is meant
     # to reflect the actual live feed, not this tool's own study runs.
+    # max_pages: without paging the vendor stops at 1000 rows per stock (~13
+    # sessions from the start), leaving every later day without leader data.
     leader_hist = await fetch_indicator_history(cfg.BN_LEADER_STOCKS, cfg.INTERVAL_5M,
-                                                days_back=days_back, update_api_status=False)
+                                                days_back=days_back, update_api_status=False,
+                                                max_pages=40)
     leader_by_time: Dict[str, Dict[str, Candle]] = {}
     for token, bars in leader_hist.items():
         for b in bars:

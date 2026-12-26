@@ -475,7 +475,9 @@ class NFDiagnostic:
     # in state.py) — confirmed user-facing confusion, not a P&L bug (nothing
     # here feeds settlement), but a real naming/labeling defect.
     itm_strike:      Optional[int]    = None
-    itm_premium:     Optional[float]  = None   # kept for the (currently unused) Entry Loop Monitor UI — mirrors itm_ce_premium
+    itm_premium:     Optional[float]  = None   # premium of the same side as itm_strike; not shown by the dashboard
+    itm_ce_strike:   Optional[int]    = None   # strike that itm_ce_premium is priced at
+    itm_pe_strike:   Optional[int]    = None   # strike that itm_pe_premium is priced at
     itm_iv:          Optional[float]  = None
     # Live ITM CE/PE quote (2026-09-18, explicit user decision) — unlike
     # itm_premium above, these are computed EVERY closed bar regardless of
@@ -539,7 +541,9 @@ class BNDiagnostic:
     market_open:     bool             = True
     # See NFDiagnostic's itm_strike NOTE above — same rename, same reason.
     itm_strike:      Optional[int]    = None
-    itm_premium:     Optional[float]  = None   # kept for the (currently unused) Entry Loop Monitor UI — mirrors itm_ce_premium
+    itm_premium:     Optional[float]  = None   # premium of the same side as itm_strike; not shown by the dashboard
+    itm_ce_strike:   Optional[int]    = None   # strike that itm_ce_premium is priced at
+    itm_pe_strike:   Optional[int]    = None   # strike that itm_pe_premium is priced at
     itm_iv:          Optional[float]  = None
     # BN mirror of NFDiagnostic's live ITM CE/PE quote fields above — see there.
     itm_ce_premium:  Optional[float]  = None

@@ -55,4 +55,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 # uvicorn's default of trusting only 127.0.0.1 would otherwise silently keep
 # request.url.scheme "http" here and main.py's login cookie would never get
 # its Secure flag, even though the public connection really is HTTPS.
-CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--forwarded-allow-ips=*"]
+# --timeout-graceful-shutdown: without it, a dashboard socket that stopped reading (sleeping laptop) kept uvicorn
+# waiting until Docker's SIGKILL, so the app's own shutdown never ran. 3 s here + the scheduler's 3 s write wait
+# + ~2 s feed close must fit in Docker's 10 s grace.
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8080", "--workers", "1", "--forwarded-allow-ips=*", "--timeout-graceful-shutdown", "3"]

@@ -75,6 +75,14 @@ def cache_path(cache_dir: str, day: str) -> str:
     return os.path.join(cache_dir, f"day-{day}.pkl")
 
 
+def invalidate_cache(cache_dir: str, day: str) -> None:
+    """Make cache_is_current() False for `day` (the sidecar goes; the next build replaces the pickle)."""
+    try:
+        os.remove(_sig_path(cache_dir, day))
+    except OSError:
+        pass
+
+
 def build_day_cache(feed_dir: str, day: str, cache_dir: str, log=print) -> str:
     """Stream the recording of `day` once and write the day cache. Returns the cache path. Atomic (tmp + rename)."""
     t0 = time.time()

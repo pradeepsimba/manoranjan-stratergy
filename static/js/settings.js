@@ -18,7 +18,7 @@ function loadSettings() {
   const seen = writes;
   fetch('/api/settings')
     .then(async r => {
-      const d = await r.json();
+      const d = await readJson(r);
       if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : r.statusText);
       // A write was answered meanwhile, so this reply may hold the old values.
       if (seen !== writes) return loadSettings();
@@ -259,7 +259,7 @@ function submitSettings(method, url, body, okMsg, failLabel, keepMode, submitted
     body:    JSON.stringify(body),
   })
     .then(async r => {
-      const d = await r.json();
+      const d = await readJson(r);
       if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : r.statusText);
       specData = d;
       writes++;
@@ -341,7 +341,7 @@ function importSettingsCsv(input) {
   _settingsToast('Importing ' + file.name + '…', true);
   fetch('/api/settings/import', { method: 'POST', body: form })
     .then(async r => {
-      const d = await r.json();
+      const d = await readJson(r);
       if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : r.statusText);
       specData = d;
       writes++;

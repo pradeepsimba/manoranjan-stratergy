@@ -1,6 +1,15 @@
 # Strategy app backlog (autopilot)
 
 ## Open
+- FIXED in batch dfsym (needs `app` and `feed-recorder` rebuild): a non-string `stock_symbol` line ended the direct-feed session.
+- FIXED in batch badcache (needs `sweep` rebuild; do not redo): a damaged day cache was never rebuilt.
+- FIXED in batch snapgone (needs a `feed-recorder` rebuild): a marker could be written before an earlier feed line.
+- FIXED in batch wsstop (needs `app` rebuild): a stalled dashboard socket stopped the app's shutdown from running.
+- FIXED in batch dayalert (needs `app` rebuild): the leader alert could fire at the open from yesterday's bars.
+- FIXED in batch recheck (needs `app` rebuild): a queued render repainted the socket badge green after a
+  disconnect (`dashboard.js`).
+- FIXED in batch strat3 (needs `app` rebuild): backtest copied each stock's full history per bar; the signal study
+  saw only the first ~1000 leader bars.
 - FIXED in batch sigstudy (needs `app` rebuild): the BN signal study scored the next recorded bar as "T+1" across a gap.
 - FIXED in batch stratapply (needs `app` rebuild; fake-pool test only, see PROGRESS.md): a saved backtest run could end
   as `error`. lastfix's entry-save patch is also applied (batch savepos, needs `app` rebuild; do not re-apply).
@@ -8,8 +17,6 @@
   address.
 - Not pursued (batch feedredact, by reading): `bn/nf_atm_*_ltp` (`market_data.py`, display only) has no older-tick check
   like `opt_ltp`; snapshots after a live line are already dropped (`_stale_snapshot`), no reachable rollback was shown.
-- Comment only: `historical_data.py` `_parse_candles` says an absent OHLC key still defaults to 0.0; `n.get(k) is None`
-  drops that candle too.
 - FIXED in batch lostack (see PROGRESS.md): a retried entry save could store the trade twice; a retried exit save
   after a committed exit never wrote the funds.
 - FIXED in batch repwarn (see PROGRESS.md): the sweep report's engine-error warning counted retired combinations and
@@ -17,10 +24,9 @@
 - FIXED in batch p58: `O: C:` line erased by live ticks; batch ocTip: cell tooltip kept the old close (`?v=59`).
 - (2026-12-24, pass 10: bn_entry_exit.py, nf_entry_exit.py, state.py and config.py have now been read.)
 - FIXED in batch itm (see PROGRESS.md): `itm_premium` was always the CE premium, so a negative basket score showed it
-  beside the PE strike. Left over: the comments at `models.py:478,542` still say "mirrors itm_ce_premium" (now "premium
-  of the same side as itm_strike"); comment only.
-- Related, by reading only: `dashboard.js:206-208` prints one strike beside both CE and PE premiums, which are priced at
-  different strikes (spot -/+ offset). A correct line needs both strikes in the payload.
+  beside the PE strike.
+- FIXED in batch strat2 (needs `app` rebuild): one strike printed beside both CE and PE premiums; stale comments
+  about it and about absent OHLC keys corrected.
 - FIXED in batch itm: `bn_entry_exit.evaluate_entry` docstring step 2 described the removed top-2 gate.
 - FIXED in batch csv500 (see PROGRESS.md): `POST /api/settings/import` answered 500 for a CSV with CR-only line ends or
   a cell over 131072 characters; now 400.
@@ -30,7 +36,15 @@
 - FIXED in batch stratdb: a NUL byte in a backtest `run_id` answered 500; now 400 (`main.py`). The real `database.py`
   passed its checks on a throwaway Postgres.
 
+- CLOSED (batch ui5, by reading): `_close_day` writes `daily_stats` once. Loss in a DB outage was already run (batch
+  eodout); nothing under `app/` reads the table. No change.
+- CLOSED (batch verify6, by reading; details in PROGRESS.md): display-pricing cache (inactive by setting) and non-finite
+  computed dashboard values (none reachable found). Do not redo.
+
 ## NEEDS HUMAN DECISION
+- (batch ui5, by reading only) An exit whose entry row was never saved: `update_position_exit` raises, so
+  `_persist_closed_exit` never writes `funds`. Memory still has the P&L and the next successful funds write stores it; a
+  restart before that loses it. Choose: keep (stored funds match `positions`), or write funds anyway (account state).
 - (batch sigstudy, by reading only) `backtest/engine.py` `_try_exit` resolves a trade on the next RECORDED bar with no
   time check, so across a recording gap (mid-day restart) it prices a "12 s" trade on a bar that may be hours later.
   Days are dropped only below 20 bars. Choose: keep, scratch at the entry bar, skip entries before a gap, or drop the
@@ -73,3 +87,5 @@
   the read, or never persist funds until one load has succeeded. Account state, and on the replay path: not edited.
 - `app/backtest/signal_study.py`: `days=N` cuts the oldest day at the current time of day (it compares an ISO timestamp
   with offset to naive bar times). Unclear whether N means N x 24 h or N calendar days; either fix changes study numbers.
+- FIXED 2026-12-25 (batch lfrows, needs `app` rebuild): Export CSV offered the previous backtest; a failed P&L report kept
+  the previous date's figures on screen.

@@ -59,7 +59,15 @@ def build_cache_task(feed_dir: str, day: str, cache_dir: str) -> str:
 def run_one(cache_dir: str, day: str, params: dict, index_hist: dict, exact: bool) -> dict:
     """Runs in its own process. Returns a slim result (no bars)."""
     from app.replay import engine
-    data = daydata.load_day_cache(cache_dir, day)
+    try:
+        data = daydata.load_day_cache(cache_dir, day)
+    except (MemoryError, OSError):
+        raise                      # says nothing about the file: keep a cache that may be perfectly good
+    except Exception:
+        # A damaged pickle (power cut) still has a matching sidecar, so it looked current for ever: drop the sidecar to get
+        # it rebuilt on the next pass (the failure count in the parent still bounds the retries).
+        daydata.invalidate_cache(cache_dir, day)
+        raise
     res = engine.run_day_sync(data, index_hist, params, exact=exact, use_recorded_settings=False, quiet=True)
     for k in ("final_bars", "final_index_bars", "probes"):
         res.pop(k, None)

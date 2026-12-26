@@ -123,9 +123,8 @@ def _basket_recent_at(stocks: Dict[str, SymbolSeries], day: str, tm: str) -> Dic
     """
     2026-09-21: builds the TOKEN-keyed candle dict evaluate_entry now wants
     (cfg.BN_SCALP_BASKET's 8 tokens only, not the 14-stock BN_ALL_STOCKS
-    universe the old leader-vote rule needed) — untrimmed (full available
-    history up to gidx) since session_vwap needs every bar from the day's
-    open, same as the live scheduler's own basket_candles build.
+    universe the old leader-vote rule needed) — every bar from the day's
+    open up to tm, which is what session_vwap needs.
     """
     out: Dict[str, List[Candle]] = {}
     for token in cfg.BN_SCALP_BASKET:
@@ -149,7 +148,10 @@ def _basket_recent_at(stocks: Dict[str, SymbolSeries], day: str, tm: str) -> Dic
             pos = bisect.bisect_right(times, tm) - 1
             if pos >= 0:
                 idx = day_idxs[pos]
-        out[token] = ss.series[:idx + 1] if (ss and idx is not None) else []
+        # From today's first bar only: VWAP and the last close (all that is read
+        # from these lists) never look at earlier days, and copying the whole
+        # history per bar made a run quadratic in its length.
+        out[token] = ss.series[ss.by_day[day][0]:idx + 1] if (ss and idx is not None) else []
     return out
 
 

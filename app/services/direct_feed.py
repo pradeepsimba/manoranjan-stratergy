@@ -185,7 +185,7 @@ class DirectFeedClient:
                 if not msg.get("snapshot"):
                     self._last_tick = time.monotonic()
                     sym = msg.get("stock_symbol")
-                    if sym:
+                    if sym and isinstance(sym, str):
                         self._last_tick_by_symbol[sym] = self._last_tick
                 try:
                     if not self._stale_snapshot(msg):
@@ -326,7 +326,7 @@ class WebSocketFeedClient(DirectFeedClient):
                     if not msg.get("snapshot"):
                         self._last_tick = time.monotonic()
                         sym = msg.get("stock_symbol")
-                        if sym:
+                        if sym and isinstance(sym, str):
                             self._last_tick_by_symbol[sym] = self._last_tick
                     try:
                         if not self._stale_snapshot(msg):
