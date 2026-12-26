@@ -11,9 +11,12 @@ Loop forever:
 
 Environment: POSTGRES_DSN (the nifty DB), SWEEP_FEED_DIR=/data/feed, SWEEP_CACHE_DIR=/data/replay-cache,
 SWEEP_WORKERS=3, SWEEP_COMBOS=stage1, SWEEP_SAVE_TRADES=1, SWEEP_IDLE_S=300, SWEEP_EXACT=0, SWEEP_ONLY_DAYS (comma list, tests),
-SWEEP_SOURCE=files|auto|db (default files: only the recorder's files; `auto` = the file when the day's recording is complete, else the
-feeder's tick log `app_info_history`; `db` = the tick log only; see dbsource.py), SWEEP_TICKS_DSN (the `algo` database; default =
-POSTGRES_DSN with the database name replaced by `algo`).
+SWEEP_SOURCE=api|files|auto|db (default api: the ticks come from the backend REST API `historical-data?include_info=true`, see
+apisource.py: no database access, never during market hours, the day cache is a TEMPORARY working file that is deleted when the
+day's runs are all finished; `files` = only the recorder's files; `auto` = the file when the day's recording is complete, else the
+feeder's tick log `app_info_history`; `db` = the tick log only; see dbsource.py), SWEEP_TICKS_DSN (the `algo` database for
+`auto`/`db`; default = POSTGRES_DSN with the database name replaced by `algo`), SWEEP_KEEP_API_CACHE=1 (keep the API day caches),
+SWEEP_API_BASE, SWEEP_API_PAUSE_MS, SWEEP_API_WINDOW_MIN, SWEEP_API_SYMBOLS, SWEEP_API_DAYS_BACK (see apisource.py).
 Never imports the live app's server code paths that talk to the outside; the replay engine uses fakes for the DB/feed.
 """
 from __future__ import annotations
@@ -21,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures as cf
 import glob
+import json
 import re
 import shutil
 from datetime import datetime
@@ -35,7 +39,7 @@ import traceback
 from typing import Dict, List, Optional, Tuple
 
 from app.replay import combos as combos_mod
-from app.replay import daydata, dbsource, feedlog, history, store
+from app.replay import apisource, daydata, dbsource, feedlog, history, store
 from app.replay.engine import ENGINE_VERSION
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -55,7 +59,9 @@ def _init_worker() -> None:
         pass
 
 
-def build_cache_task(feed_dir: str, day: str, cache_dir: str, ticks_dsn: Optional[str] = None) -> str:
+def build_cache_task(feed_dir: str, day: str, cache_dir: str, ticks_dsn: Optional[str] = None, use_api: bool = False) -> str:
+    if use_api:                                     # a day taken from the backend API (ticks of the feeder's tick log)
+        return apisource.build_day_cache(day, cache_dir, log=lambda m: None)
     if ticks_dsn:                                   # a day taken from the feeder's tick log, not from a recording
         return dbsource.build_day_cache(ticks_dsn, day, cache_dir, log=lambda m: None)
     return daydata.build_day_cache(feed_dir, day, cache_dir, log=lambda m: None)
@@ -96,11 +102,19 @@ class Sweep:
         self.exact = os.environ.get("SWEEP_EXACT", "0") == "1"
         only = os.environ.get("SWEEP_ONLY_DAYS", "").strip()
         self.only_days = {d.strip() for d in only.split(",") if d.strip()}
-        src = os.environ.get("SWEEP_SOURCE", "files").strip().lower()
-        self.source = src if src in ("files", "auto", "db") else "files"
-        self.ticks_dsn = dbsource.default_ticks_dsn(self.dsn) if self.source != "files" else None
+        src = os.environ.get("SWEEP_SOURCE", "api").strip().lower()
+        self.source = src if src in ("api", "files", "auto", "db") else "api"
+        self.ticks_dsn = dbsource.default_ticks_dsn(self.dsn) if self.source in ("auto", "db") else None
+        self._api_not_ok: Dict[str, float] = {}              # day -> time of the last "tick log not usable" answer (retry later)
+        self._api_ok: Dict[str, float] = {}                  # day -> time of the last "usable" answer (not asked again at once)
         self._db_days: set = set()                          # days that are built from the tick log (this pass)
+        self._api_days: set = set()                         # the part of them that is read through the API (this pass)
         self.stop = False
+        self.status: dict = {"state": "starting", "detail": "", "day": None, "runs_done": 0, "runs_total": 0, "queued_days": [],
+                             "last_error": None, "source": self.source, "engine_version": ENGINE_VERSION,
+                             "combo_set": self.combo_set, "combos": [],
+                             "started_at": datetime.now(IST).isoformat(timespec="seconds")}
+        self._schema_ok = False
         self.failures: Dict[Tuple[str, str], int] = {}
         self._complete_memo: Dict[str, Tuple[tuple, bool]] = {}      # day -> (file signature, complete?) : day_status decompresses the whole day
         self.ctx = mp.get_context("spawn")
@@ -127,9 +141,78 @@ class Sweep:
                 self._complete_memo[day] = (sig, ok)
             if ok:
                 out.append(day)
-        if self.source != "files":
+        if self.source == "api":
+            out = self._add_api_days(out, now_ist, today, by_id, done)
+        elif self.source != "files":
             out = self._add_db_days(out, now_ist, today, by_id, done)
         return sorted(set(out) | set(self._orphan_days(by_id, done)))
+
+    def _add_api_days(self, out: List[str], now_ist, today: str, by_id: Optional[dict], done: Optional[set]) -> List[str]:
+        """Days without a complete recording, read through the backend API. A day whose (temporary) cache is still valid
+        needs no API call; a new build is never started during market hours."""
+        have = set(out)
+        self._db_days, self._api_days = set(), set()
+        market = apisource.market_open_now(now_ist)
+        try:
+            days = apisource.list_days()
+        except Exception:                                                            # noqa: BLE001
+            log("API day list failed:\n" + traceback.format_exc())
+            return out
+        for day in days:
+            if day in have or (self.only_days and day not in self.only_days):
+                continue
+            if dbsource.cache_is_file_built(self.cache_dir, day):
+                continue                                    # an exact cache from the recording is never replaced
+            if day == today and (now_ist.hour, now_ist.minute) < (15, 41):
+                continue                                    # the session is still running
+            if by_id is not None and done is not None and all((cid, day) in done for cid in by_id):
+                continue
+            if dbsource.cache_is_current(self.cache_dir, day):
+                out.append(day)                             # a cache from an earlier pass: no API call
+                self._db_days.add(day)
+                self._api_days.add(day)
+                continue
+            if market:
+                continue                                    # no tick pull while the market is open
+            if time.time() - self._api_not_ok.get(day, 0.0) < 1800:
+                continue                                    # judged not usable a moment ago
+            if time.time() - self._api_ok.get(day, 0.0) < 1800:
+                ok, why = True, "ok"                        # judged usable a moment ago (its build is still to come)
+            else:
+                try:
+                    ok, why = apisource.day_status(day)
+                except Exception:                                                    # noqa: BLE001
+                    log(f"day {day}: API check failed:\n" + traceback.format_exc())
+                    continue
+                if ok:
+                    self._api_ok[day] = time.time()
+            if ok:
+                out.append(day)
+                self._db_days.add(day)
+                self._api_days.add(day)
+            else:
+                self._api_not_ok[day] = time.time()
+                log(f"day {day}: not usable through the API ({why})")
+        return out
+
+    def _drop_finished_api_caches(self, by_id: dict, done: set) -> None:
+        """The API day cache is a temporary working file: delete it once every combination has finished that day."""
+        if os.environ.get("SWEEP_KEEP_API_CACHE", "0") == "1":
+            return
+        for sig in glob.glob(os.path.join(self.cache_dir, "day-*.sig.json")):
+            m = re.match(r"day-(\d{4}-\d{2}-\d{2})\.sig\.json$", os.path.basename(sig))
+            if not m:
+                continue
+            day = m.group(1)
+            try:
+                with open(sig) as f:
+                    d = json.load(f)
+                if isinstance(d, dict) and d.get("from") == "api" and all((cid, day) in done for cid in by_id):
+                    for f2 in glob.glob(os.path.join(self.cache_dir, f"day-{day}.*")):
+                        os.remove(f2)
+                    log(f"day {day}: all runs finished - temporary API day cache deleted")
+            except (OSError, ValueError):
+                pass
 
     def _orphan_days(self, by_id: Optional[dict], done: Optional[set]) -> List[str]:
         """Days whose recording is gone but whose exact day cache is still valid: they stay sweepable (new combinations)."""
@@ -191,17 +274,51 @@ class Sweep:
         limit = int(os.environ.get("SWEEP_LIMIT", "0") or 0)          # tests: only the first N combinations
         by_id = {combos_mod.combo_id(c): c for c in (combo_list[:limit] if limit else combo_list)}
         log(f"sweep start: {len(by_id)} combinations ({self.combo_set}), workers {self.workers}, engine v{ENGINE_VERSION}")
-        while not self.stop:
-            try:
-                did_work = await self.pass_once(by_id)
-            except Exception:                                                        # noqa: BLE001
-                log("sweep pass failed:\n" + traceback.format_exc())
-                did_work = False
-            if self.stop:
-                break
-            if not did_work:
-                await self._sleep(self.idle_s)
+        self.status["combos"] = [{"id": cid, "label": c["label"]} for cid, c in by_id.items()]
+        beat = asyncio.ensure_future(self._heartbeat())
+        try:
+            while not self.stop:
+                try:
+                    did_work = await self.pass_once(by_id)
+                except Exception:                                                    # noqa: BLE001
+                    err = traceback.format_exc()
+                    log("sweep pass failed:\n" + err)
+                    self._set("error", "the last pass failed; it will try again", last_error=err.strip().splitlines()[-1][:300])
+                    await self._publish()
+                    did_work = False
+                if self.stop:
+                    break
+                if not did_work:
+                    await self._sleep(self.idle_s)
+        finally:
+            beat.cancel()
+            self._set("stopped", "the sweep container is stopping", day=None)
+            await self._publish()
         log("sweep stopped")
+
+    # ── status row for the app's /replay page (never allowed to disturb the sweep) ──
+
+    def _set(self, state: str, detail: str = "", **kw) -> None:
+        self.status.update(state=state, detail=detail, **kw)
+
+    async def _publish(self) -> None:
+        try:
+            conn = await asyncio.wait_for(store.connect(self.dsn), 10)
+            try:
+                if not self._schema_ok:
+                    await store.ensure_schema(conn)
+                    self._schema_ok = True
+                await asyncio.wait_for(store.set_status(conn, dict(self.status)), 10)
+            finally:
+                await conn.close()
+        except Exception:                                                            # noqa: BLE001
+            pass
+
+    async def _heartbeat(self) -> None:
+        """Refresh the status row every 30 s, also while a long day-cache build blocks the main loop."""
+        while True:
+            await self._publish()
+            await asyncio.sleep(30)
 
     async def _sleep(self, s: float) -> None:
         end = time.time() + s
@@ -216,7 +333,9 @@ class Sweep:
             done = await store.done_pairs(conn, ENGINE_VERSION)
         finally:
             await conn.close()
+        self._set("checking", "looking for days to run")
         self._prune_cache()
+        self._drop_finished_api_caches(by_id, done)
         days = await asyncio.get_running_loop().run_in_executor(None, self.complete_days, by_id, done)
         todo: Dict[str, List[str]] = {}
         for day in days:
@@ -225,7 +344,12 @@ class Sweep:
             pend = [cid for cid in by_id if (cid, day) not in done and self.failures.get((cid, day), 0) < 2]
             if pend:
                 todo[day] = pend
+        self.status["queued_days"] = sorted(todo)
         if not todo:
+            wait = (" (market hours: no API pulls until 15:40 IST)"
+                    if self.source == "api" and apisource.market_open_now() else "")
+            self._set("idle", "nothing pending" + wait, day=None, runs_done=0, runs_total=0)
+            await self._publish()
             return False
         # skip days whose cache cannot be built for lack of disk: they must not block newer, already cached days
         order = sorted(todo)
@@ -261,6 +385,8 @@ class Sweep:
         """True if the pass did (or attempted) work; False to make the caller idle instead of retrying at once."""
         loop = asyncio.get_running_loop()
         log(f"day {day}: {len(pending)} runs pending")
+        self._set("running", f"day {day}: starting", day=day, runs_done=0, runs_total=len(pending))
+        await self._publish()
         pool = cf.ProcessPoolExecutor(max_workers=self.workers, mp_context=self.ctx, initializer=_init_worker,
                                       max_tasks_per_child=1)
         try:
@@ -270,14 +396,24 @@ class Sweep:
                     # the recorder pauses (and the day is lost) below its own 10 GB guard: never eat into it
                     log(f"day {day}: only {free / 1024 ** 3:.1f} GB free - not building the day cache now")
                     return False
-                log(f"day {day}: building day cache" + (" from the tick log" if day in self._db_days else ""))
+                log(f"day {day}: building day cache" + (" from the API" if day in self._api_days
+                                                         else " from the tick log" if day in self._db_days else ""))
+                self._set("building_cache", f"day {day}: building the day cache" + (" from the API (about 8 minutes)" if day in self._api_days
+                                                                                  else ""), day=day)
+                await self._publish()
                 try:
                     await loop.run_in_executor(pool, build_cache_task, self.feed_dir, day, self.cache_dir,
-                                               self.ticks_dsn if day in self._db_days else None)
+                                               self.ticks_dsn if day in self._db_days and day not in self._api_days else None,
+                                               day in self._api_days)
                 except Exception:                                                    # noqa: BLE001
                     self.failures[("__cache__", day)] = self.failures.get(("__cache__", day), 0) + 1
                     log(f"day {day}: cache build FAILED\n{traceback.format_exc()}")
+                    self._set("error", f"day {day}: the day cache could not be built", day=day,
+                              last_error=traceback.format_exc().strip().splitlines()[-1][:300])
+                    await self._publish()
                     return True
+            self._set("running", f"day {day}: running combinations", day=day)
+            await self._publish()
             ih = await history.load_index_history(self.dsn, day)
 
             async def one(cid: str):
@@ -306,12 +442,15 @@ class Sweep:
                     if err is not None:
                         self.failures[(cid, day)] = self.failures.get((cid, day), 0) + 1
                         log(f"day {day} {by_id[cid]['label']}: run FAILED\n{err}")
+                        self.status["last_error"] = f"{by_id[cid]['label']} on {day}: " + err.strip().splitlines()[-1][:250]
                         continue
                     if res["errors"]:
                         log(f"day {day} {by_id[cid]['label']}: engine errors {res['errors'][:3]}")
                     await store.save_result(conn, cid, day, res, res.get("base_rows") or {}, self.save_trades)
                     log(f"day {day} {by_id[cid]['label']:<20s} trades {res['n_trades']:3d} net {res['net']:9.1f} "
                         f"({res['stats']['wall_s']:.0f}s{', ENGINE ERRORS' if res['errors'] else ''})")
+                    self.status["runs_done"] = int(self.status.get("runs_done", 0)) + 1
+                    await self._publish()
                     if self.stop:
                         break
                 if single and broken:

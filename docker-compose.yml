@@ -46,42 +46,6 @@ services:
       # own port below).
       - "8080"
 
-  # Feed recorder (2026-12-18, Phase 0 of BACKTEST_REPLAY_PLAN.md): saves the exact live feed (every symbol the backend
-  # tracks, 1m+5m lines, with receive times) to ./data/feed, one gzip file per day, for the nightly tick replay.
-  # Same image as `app`, separate container and its own feeder connection: the trading app is not touched. It records only
-  # 09:00-15:40 IST on weekdays and pauses itself when free disk drops below FEED_RECORD_MIN_FREE_GB.
-  # Start/refresh ONLY this service:  docker compose up -d --build feed-recorder   (does not restart `app`).
-  feed-recorder:
-    build: .
-    image: mano-feed-recorder
-    container_name: ${RECORDER_CONTAINER_NAME:-mano-feed-recorder}
-    restart: unless-stopped
-    logging: *default-logging
-    # Runs as the host user so the bind-mounted ./data/feed is writable and its files belong to a normal user.
-    user: "${RECORDER_UID:-1000}:${RECORDER_GID:-1000}"
-    command: ["python", "-m", "app.replay.recorder"]
-    # The recorder drains its write queue for up to 15 s on SIGTERM; Docker's default 10 s would SIGKILL it
-    # mid-drain and leave a segment with no clean trailer (the day would then be rejected as "crashed").
-    stop_grace_period: 30s
-    # The Dockerfile's HEALTHCHECK curls the web app's /healthz, which this container does not serve.
-    healthcheck:
-      disable: true
-    environment:
-      TZ: Asia/Kolkata
-      PYTHONPATH: /app
-      # The recorder's own feed address/token default to the app's. On the feeder's own machine keep plain TCP
-      # (host:port): the wss:// feed allows only 200 symbols per client and the recorder subscribes to ~270.
-      DIRECT_FEED_ADDR: ${FEED_RECORD_ADDR:-${DIRECT_FEED_ADDR:-}}
-      DIRECT_FEED_TOKEN: ${FEED_RECORD_TOKEN:-${DIRECT_FEED_TOKEN:-}}
-      POSTGRES_DSN: ${POSTGRES_DSN:-}
-      FEED_RECORD_KEEP_DAYS: ${FEED_RECORD_KEEP_DAYS:-30}
-      FEED_RECORD_DIR: /data/feed
-      FEED_RECORD_MIN_FREE_GB: ${FEED_RECORD_MIN_FREE_GB:-10}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    volumes:
-      - ./data/feed:/data/feed
-
   # Settings sweep (Phase 3/4 of BACKTEST_REPLAY_PLAN.md): replays every complete recorded day through the real strategy code
   # once per settings combination in app/replay/combos.py and stores small result rows in the nifty DB (sweep_* tables).
   # Runs whenever the machine is on, saves each finished (combination, day) at once, resumes after a power-off, idles when
@@ -111,9 +75,11 @@ services:
       SWEEP_COMBOS: ${SWEEP_COMBOS:-stage1}
       SWEEP_SAVE_TRADES: ${SWEEP_SAVE_TRADES:-1}
       SWEEP_IDLE_S: ${SWEEP_IDLE_S:-300}
-      # 2026-12-26: where the replay days come from. files (default) = only the recorder's files; auto = the file when the
-      # day's recording is complete, else the feeder's tick log (app_info_history, every tick since 2026-12-26); db = tick log only.
-      SWEEP_SOURCE: ${SWEEP_SOURCE:-files}
+      # 2026-12-26: where the replay days come from. api (default) = the backend REST API `historical-data?include_info=true`
+      # (ticks of the feeder's tick log; never during market hours; the day cache is a temporary file deleted when the day's runs
+      # finish); files = only the recorder's files; auto = the file when the day's recording is complete, else the tick log in
+      # the database (app_info_history); db = tick log only.
+      SWEEP_SOURCE: ${SWEEP_SOURCE:-api}
       SWEEP_TICKS_DSN: ${SWEEP_TICKS_DSN:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"

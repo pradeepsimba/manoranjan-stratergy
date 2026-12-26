@@ -102,9 +102,9 @@ case "$ACTION" in
         # A failed build/start must fail the script (exit status 1): the ssl.sh line below always succeeds, so without this a
         # broken build was reported as success and dep.sh carried on while the app stayed down.
         docker compose up -d --build app caddy nginx || { echo "ERROR: docker compose up --build failed"; exit 1; }
-        # The recorder and sweep share the app image but are NOT rebuilt/restarted by a normal deploy (that would cut
-        # the day's recording); this only (re)starts them if they are not running (e.g. after `docker.sh stop`).
-        docker compose up -d --no-recreate feed-recorder sweep || echo "WARNING: could not start feed-recorder/sweep"
+        # The sweep shares the app image but is NOT rebuilt/restarted by a normal deploy (that would cut
+        # a replay run); this only (re)starts it if it is not running (e.g. after `docker.sh stop`).
+        docker compose up -d --no-recreate sweep || echo "WARNING: could not start sweep"
         bash ./ssl.sh || echo "WARNING: ssl.sh (certificate renewal) failed - containers are already up; fix certbot/snap separately."
         ;;
     stop|--stop|down|--down)

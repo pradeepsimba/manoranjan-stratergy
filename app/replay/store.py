@@ -7,6 +7,8 @@ schema code is not touched). Reads/writes only these tables.
             no_price_passes, n_errors, run_s, base JSONB, created_at)            PK (combo_id, day)
   sweep_trade(combo_id, day, idx, instrument, direction, strike, option_type, entry_time, exit_time, entry_premium,
               exit_premium, gross, fees, exit_reason, score)                      PK (combo_id, day, idx)
+  sweep_status(id = 1, data JSONB, updated_at)   one row, written by the running sweep (state, current day, runs done) and
+                                                 read by the app's /replay page; a heartbeat refreshes `updated_at`
 
 `day` is the trading date. A (combo_id, day) row is replaced when the engine version changes.
 """
@@ -62,6 +64,11 @@ CREATE TABLE IF NOT EXISTS sweep_trade (
     PRIMARY KEY (combo_id, day, idx),
     FOREIGN KEY (combo_id, day) REFERENCES sweep_day(combo_id, day) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS sweep_status (
+    id         INT PRIMARY KEY CHECK (id = 1),
+    data       JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 """
 
 
@@ -108,3 +115,10 @@ async def save_result(conn, combo_id: str, day: str, res: dict, base: dict, save
                 [(combo_id, d, i, t["instrument"], t["direction"], int(t["strike"] or 0), t["option_type"], str(t["entry_time"]),
                   str(t["exit_time"]), t["entry_premium"], t["exit_premium"], t["gross"], t["fees"], t["exit_reason"], t["score"])
                  for i, t in enumerate(trades)])
+
+
+async def set_status(conn, data: dict) -> None:
+    """Replace the one status row (what the sweep is doing right now). Never raises into the caller's loop: the caller wraps it."""
+    await conn.execute(
+        "INSERT INTO sweep_status (id, data, updated_at) VALUES (1, $1::jsonb, now()) "
+        "ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()", json.dumps(data, default=str))

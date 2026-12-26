@@ -1,3 +1,9 @@
+> **2026-12-26 (edited, NOT rebuilt; needs `app` and `sweep`):** new `/replay` page (`static/replay.html`, `static/js/replay.js`, `app/api/replay_api.py`) shows the replay's progress and results; the sweep writes a one-row `sweep_status` table (heartbeat 30 s). The API module only READS the `sweep_*` tables with SQL and imports nothing from `app/replay` (the live app still never imports replay code). See PROGRESS.md.
+
+> **2026-12-26 (edited, NOT rebuilt):** the feed recorder is REMOVED (`app/replay/recorder.py`, compose service `feed-recorder`, its start in `docker.sh`); the replay takes its days from the backend API. Older notes below that describe the recorder are history. `feedlog.py` (file reader) stays. See PROGRESS.md.
+
+> **2026-12-26 (edited, NOT rebuilt; needs `sweep`):** the replay now takes its days from the backend API (`app/replay/apisource.py`, `SWEEP_SOURCE=api` is the new default; `files|auto|db` still work): ticks come from `historical-data?include_info=true`, never during market hours, and the day cache is a temporary file deleted once all combinations finished the day. One full day = ~860 requests, 1.2 GB, ~8 min (measured on Dec 24). A tick-order fix in the backend (`views.py`) is live only after `algo` restarts. Details in PROGRESS.md.
+
 > **2026-12-26 16:39 UTC (edited, NOT rebuilt; needs `app`):** a signal dropped by a caller-level filter in `_tick_entries*` now also resets `diagnostic.entry_ready`/`leader_signal`, so the panel no longer says ENTRY READY beside the rejection reason. Display only.
 >
 > **2026-12-26 16:26 UTC (edited, NOT rebuilt; needs `app`):** the BN signal study names leaders whose history is missing or cut short in `note` (`fetch_indicator_history(..., incomplete=)`); it used to say "not a data problem". Fake transport test; 12-22 replay identical.

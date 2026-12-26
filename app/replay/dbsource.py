@@ -240,16 +240,28 @@ async def list_days(dsn: str, since_days: int = 8) -> List[str]:
 def build_day_cache(dsn: str, day: str, cache_dir: str, log=print) -> str:
     """Rebuild the day cache of `day` from the tick log (same file format as `daydata.build_day_cache`). Atomic."""
     t0 = time.time()
-    if os.path.exists(daydata.cache_path(cache_dir, day)) and sidecar_says_recording(cache_dir, day):
-        raise RuntimeError(f"day {day}: a cache built from the recording exists - not replacing it with the tick log")
+    refuse_overwrite(cache_dir, day)
     universe = daydata._universe_symbols()
     index_syms = {cfg.BN_INDEX_TOKEN, cfg.NF_INDEX_TOKEN}
     opt_prefixes = (cfg.BN_OPTION_UNDERLYING, cfg.NF_OPTION_UNDERLYING)
     lines, n_rows = rebuild_lines(day, _fetch_rows(dsn, day, universe, opt_prefixes), universe, index_syms, opt_prefixes)
+    path = write_day_cache(cache_dir, day, lines, n_rows, universe)
+    log(f"day cache {day} (from the tick log): {len(lines):,} lines from {n_rows:,} rows in {time.time() - t0:.0f}s -> {path}")
+    return path
+
+
+def refuse_overwrite(cache_dir: str, day: str) -> None:
+    """An exact cache built from a recording must never be replaced by a rebuilt one."""
+    if os.path.exists(daydata.cache_path(cache_dir, day)) and sidecar_says_recording(cache_dir, day):
+        raise RuntimeError(f"day {day}: a cache built from the recording exists - not replacing it with the tick log")
+
+
+def write_day_cache(cache_dir: str, day: str, lines: list, n_rows: int, universe: set, source: str = "db") -> str:
+    """Sort the lines and write the day cache + sidecar atomically (the format of `daydata.build_day_cache`)."""
     lines.sort(key=lambda x: x[0])
     t_conn = int(datetime.fromisoformat(day).replace(hour=9, minute=0, tzinfo=IST).timestamp() * 1000)
     data = {"version": daydata.CACHE_VERSION, "day": day, "source": [], "lines": lines, "conn": [(t_conn, True)],
-            "expiries": None, "settings": None, "n_total": n_rows, "from_db": True}
+            "expiries": None, "settings": None, "n_total": n_rows, "from_db": True, "tick_source": source}
     os.makedirs(cache_dir, exist_ok=True)
     path = daydata.cache_path(cache_dir, day)
     tmp = path + f".tmp{os.getpid()}"
@@ -262,9 +274,8 @@ def build_day_cache(dsn: str, day: str, cache_dir: str, log=print) -> str:
             os.remove(tmp)
     sig_tmp = daydata._sig_path(cache_dir, day) + f".tmp{os.getpid()}"
     with open(sig_tmp, "w") as f:
-        json.dump({"v": daydata.CACHE_VERSION, "src": [], "u": sorted(universe), "db": True}, f)
+        json.dump({"v": daydata.CACHE_VERSION, "src": [], "u": sorted(universe), "db": True, "from": source}, f)
     os.replace(sig_tmp, daydata._sig_path(cache_dir, day))
-    log(f"day cache {day} (from the tick log): {len(lines):,} lines from {n_rows:,} rows in {time.time() - t0:.0f}s -> {path}")
     return path
 
 

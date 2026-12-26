@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.dashboard import router, set_services, ws_router
+from app.api.replay_api import router as replay_router, set_db as set_replay_db
 from app.auth import (
     COOKIE_NAME, SESSION_MAX_AGE_SEC, check_credentials, is_logged_in,
     limiter as login_limiter, make_session_token, require_login_page,
@@ -44,6 +45,7 @@ async def lifespan(app: FastAPI):
     await scheduler.start()
 
     set_services(db_service, scheduler)
+    set_replay_db(db_service)
 
     yield
 
@@ -59,6 +61,7 @@ app = FastAPI(title="Bank Nifty Options Paper Trader", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 app.include_router(router)
+app.include_router(replay_router)   # /api/replay/* (read-only view of the replay sweep, login required)
 app.include_router(ws_router)   # /ws/dashboard - login cookie checked inside the handler
 
 
@@ -167,6 +170,11 @@ def settings_page() -> FileResponse:
 @app.get("/pnl-report", dependencies=[Depends(require_login_page)])
 def pnl_report_page() -> FileResponse:
     return FileResponse("static/pnl-report.html")
+
+
+@app.get("/replay", dependencies=[Depends(require_login_page)])
+def replay_page() -> FileResponse:
+    return FileResponse("static/replay.html")
 
 
 # ── Login / logout (see app/auth.py) ────────────────────────────────────────────
