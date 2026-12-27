@@ -2,6 +2,9 @@
 
 Files with uncommitted changes before pass 6 started (2026-12-24 15:23 UTC): none.
 
+## 2026-12-27, docker.sh deploy also rebuilds and restarts `sweep` (edited; user request)
+- `docker.sh deploy` now runs `docker compose up -d --build app caddy nginx sweep` (before: sweep only started with `--no-recreate`, never rebuilt). A restart loses only the run in progress; finished pairs are saved. Not for market hours. `bash -n` only; deploy not run. Backup: `AUTOPILOT/scratch/backups/20261227-dockersh/`.
+
 ## 2026-12-26 evening, replay: "dials" (every dial one at a time) and random mixes (edited, NOT rebuilt; needs `sweep`)
 - User request: test each of the 23 trading dials one at a time, then random mixes of all dials.
 - `app/replay/combos.py`: new `DIALS` table (23 dials, 2-5 values each; BN and NF changed together; the entry
