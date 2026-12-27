@@ -1,10 +1,11 @@
 """
-Read-only API for the /replay page (added 2026-12-26): progress and results of the replay sweep.
+API for the /replay page (added 2026-12-26): progress and results of the replay sweep, plus (2026-12-27) one write:
+`DELETE /api/replay/day` removes the stored results of one day (user request "delete the already done days").
 
 The sweep runs in its own container (`mano-sweep`, app/replay/sweep.py) and keeps its numbers in the `nifty` database:
 `sweep_status` (one row, what it is doing right now, refreshed every 30 s), `sweep_day` (one row per finished
-combination x day), `sweep_combo`, `sweep_trade`. This module only READS them with plain SQL, through the app's own
-connection pool. It deliberately imports nothing from `app/replay` (the live app never imports replay code, see CLAUDE.md)
+combination x day), `sweep_combo`, `sweep_trade`. This module READS them with plain SQL (the one delete aside), through the
+app's own connection pool. It deliberately imports nothing from `app/replay` (the live app never imports replay code, see CLAUDE.md)
 and creates no tables: if the sweep has not created them yet, every endpoint answers 200 with an empty state.
 
 The ranking follows `app/replay/report.py`: only the current combinations, only days that EVERY one of them has finished.
@@ -13,6 +14,9 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Any, Dict, List, Optional
+
+import asyncio
+import json
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException
@@ -232,3 +236,77 @@ async def replay_trades(combo_id: str, day: str) -> Dict[str, Any]:
                "exitPremium": r["exit_premium"], "gross": r["gross"], "fees": r["fees"], "net": (r["gross"] or 0) - (r["fees"] or 0),
                "exitReason": r["exit_reason"], "score": r["score"]} for r in rows[:MAX_TRADES]]
     return {"trades": trades, "truncated": len(rows) > MAX_TRADES}
+
+
+@router.delete("/api/replay/day")
+async def replay_delete_day(day: str) -> Dict[str, Any]:
+    """Delete every stored result of one day (all combinations, all engine versions): `sweep_day` and `sweep_trade` rows.
+    The market tapes (`sweep_tape`) and the GPU runs are NOT touched. Refused while the replay container is working on that day."""
+    try:
+        d = date.fromisoformat(day)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="day must be YYYY-MM-DD")
+    pool = _pool()
+    if pool is None:
+        raise HTTPException(status_code=503, detail="no database")
+    try:
+        async with pool.acquire() as conn:
+            status = await _read_status(conn)
+            data = (status or {}).get("data", {})
+            if (status is not None and status["age_s"] <= STALE_AFTER_S and data.get("day") == d.isoformat()
+                    and data.get("state") in ("running", "building_cache")):
+                raise HTTPException(status_code=409, detail="the replay is working on this day right now")
+            async with conn.transaction():
+                trades = await conn.execute("DELETE FROM sweep_trade WHERE day = $1", d)
+                runs = await conn.execute("DELETE FROM sweep_day WHERE day = $1", d)
+    except asyncpg.UndefinedTableError:
+        return {"day": d.isoformat(), "deletedRuns": 0, "deletedTrades": 0}
+    return {"day": d.isoformat(), "deletedRuns": int(runs.split()[-1]), "deletedTrades": int(trades.split()[-1])}
+
+
+# ───────────── GPU runs (Colab notebook `replay_gpu.ipynb`), added 2026-12-27 ─────────────
+# The notebook stores per-chunk summaries in `sweep_gpu_run` / `sweep_gpu_chunk` through /api/replay-worker/gpu/*
+# (token). The page reads them here (login) so the browser needs no token. Merging is the same code as the token API.
+
+@router.get("/api/replay/gpu/runs")
+async def replay_gpu_runs() -> Dict[str, Any]:
+    pool = _pool()
+    if pool is None:
+        return {"runs": []}
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT r.run_id, r.data, r.updated_at, extract(epoch FROM now() - r.updated_at) AS age_s, "
+                "(SELECT count(*) FROM sweep_gpu_chunk c WHERE c.run_id = r.run_id) AS done "
+                "FROM sweep_gpu_run r ORDER BY r.updated_at DESC LIMIT 20")
+    except asyncpg.UndefinedTableError:
+        return {"runs": []}
+    out = []
+    for r in rows:
+        d = json.loads(r["data"]) if isinstance(r["data"], str) else r["data"]
+        out.append({"runId": r["run_id"], "days": d.get("days"), "seed": d.get("seed"), "chunk": d.get("chunk"),
+                    "chunksTotal": d.get("total_chunks"), "chunksDone": int(r["done"]), "updatedAt": r["updated_at"].isoformat(),
+                    "ageSeconds": round(float(r["age_s"]))})
+    return {"runs": out}
+
+
+@router.get("/api/replay/gpu/results")
+async def replay_gpu_results(run_id: str, top: int = 20) -> Dict[str, Any]:
+    import re
+    if not re.match(r"^[0-9a-f]{6,40}$", run_id or ""):
+        raise HTTPException(status_code=400, detail="bad run_id")
+    top = max(1, min(100, top))
+    pool = _pool()
+    if pool is None:
+        raise HTTPException(status_code=503, detail="no database")
+    try:
+        async with pool.acquire() as conn:
+            run = await conn.fetchrow("SELECT data FROM sweep_gpu_run WHERE run_id = $1", run_id)
+            if run is None:
+                raise HTTPException(status_code=404, detail="unknown run")
+            rows = await conn.fetch("SELECT data FROM sweep_gpu_chunk WHERE run_id = $1 ORDER BY chunk", run_id)
+    except asyncpg.UndefinedTableError:
+        raise HTTPException(status_code=404, detail="unknown run")
+    from app.api.replay_worker_api import _merge_run      # same merge as the token API (lazy: that module imports this one)
+    info, merged = await asyncio.to_thread(_merge_run, run["data"], [r["data"] for r in rows], top)
+    return {"runId": run_id, "run": info, "chunksDone": len(rows), "chunksTotal": info.get("total_chunks"), "merged": merged}

@@ -344,7 +344,7 @@ if HAVE_GPU:
 
 RUN_ID = run_id(DAYS, SEED, CHUNK, SPEC["hash"], TAPE_IDS)
 state = api("POST", "/gpu/run", {"run_id": RUN_ID, "days": DAYS, "seed": SEED, "chunk": CHUNK, "total_chunks": TOTAL_CHUNKS,
-                                  "spec_hash": SPEC["hash"], "dials": [d["name"] for d in SPEC["dials"]]})
+                                  "spec_hash": SPEC["hash"], "dials": [{"name": d["name"], "tags": d["tags"], "base": d["base"]} for d in SPEC["dials"]]})
 DONE = set(state["done"])
 print(f"Run {RUN_ID}: {len(DONE)} of {TOTAL_CHUNKS} chunk(s) already finished on the server" + (" - continuing." if DONE else "."))
 '''

@@ -178,10 +178,36 @@
     <div class="panel-body">
       <div class="tbl-wrap expanded">
         <table class="cardify">
-          <thead><tr><th>Day</th><th>Finished runs</th><th>Progress</th><th>State</th></tr></thead>
-          <tbody id="rp-days-body"><tr><td colspan="4">Loading…</td></tr></tbody>
+          <thead><tr><th>Day</th><th>Finished runs</th><th>Progress</th><th>State</th><th></th></tr></thead>
+          <tbody id="rp-days-body"><tr><td colspan="5">Loading…</td></tr></tbody>
         </table>
       </div>
+    </div>
+  </div>
+
+  <div class="panel" id="rp-gpu-panel">
+    <div class="panel-header"><span class="panel-title">GPU runs (Colab notebook)</span></div>
+    <div class="rp-filter">
+      <label for="rp-gpu-run">Run</label>
+      <select id="rp-gpu-run"></select>
+      <button class="btn-mini" id="rp-gpu-refresh" type="button">Refresh</button>
+    </div>
+    <div class="panel-body">
+      <div id="rp-gpu-sum" class="rp-meta">No GPU run yet. Run the notebook <b>replay_gpu.ipynb</b> in Colab.</div>
+      <div class="tbl-wrap expanded">
+        <table class="cardify">
+          <thead><tr><th>#</th><th>Net</th><th>Gross</th><th>Trades</th><th>Per day (net)</th><th>Settings that differ from the live ones</th></tr></thead>
+          <tbody id="rp-gpu-top"></tbody>
+        </table>
+      </div>
+      <div class="panel-title" style="margin:14px 0 6px">Average net per setting value (fully random half only)</div>
+      <div class="tbl-wrap expanded">
+        <table class="cardify">
+          <thead><tr><th>Setting</th><th>Average net of each value</th></tr></thead>
+          <tbody id="rp-gpu-values"></tbody>
+        </table>
+      </div>
+      <div class="rp-meta" style="margin-top:8px">The GPU copy is a faster, simplified version of the strategy. Check a combination you like on the real replay before trusting it; with a few days of data the best result is mostly luck.</div>
     </div>
   </div>
 
@@ -234,6 +260,6 @@
 </div>
 
 <script src="/js/util.js?v=50"></script>
-<script src="/js/replay.js?v=2"></script>
+<script src="/js/replay.js?v=4"></script>
 </body>
 </html>

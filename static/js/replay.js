@@ -22,6 +22,7 @@ function rpMoney2(n) {
   return sign + '₹' + Math.abs(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 function rpCls(n) { return n > 0 ? 'pnl-pos' : (n < 0 ? 'pnl-neg' : ''); }
+function rpInt(n) { return (n == null || !isFinite(n)) ? "—" : Number(n).toLocaleString("en-IN"); }
 function rpEl(id) { return document.getElementById(id); }
 
 // readJson (util.js) does not throw for an error reply: turn a non-2xx answer into an Error here.
@@ -69,7 +70,7 @@ function renderReplayStatus(s) {
   const body = rpEl('rp-days-body');
   const days = s.days || [];
   if (!days.length) {
-    body.innerHTML = '<tr><td colspan="4">No days yet.</td></tr>';
+    body.innerHTML = '<tr><td colspan="5">No days yet.</td></tr>';
     return;
   }
   body.innerHTML = days.map(function (d) {
@@ -78,8 +79,29 @@ function renderReplayStatus(s) {
       '<td class="card-title">' + escHtml(d.day) + '</td>' +
       '<td data-label="Finished runs">' + d.done + ' / ' + d.total + '</td>' +
       '<td data-label="Progress"><div class="rp-bar"><span style="width:' + p + '%"></span></div></td>' +
-      '<td data-label="State">' + escHtml(d.state) + '</td></tr>';
+      '<td data-label="State">' + escHtml(d.state) + '</td>' +
+      '<td data-label="">' + (d.done > 0 && d.state !== 'running'
+        ? '<button type="button" class="btn-mini rp-del" data-day="' + escHtml(d.day) + '" data-n="' + d.done + '">Delete results</button>' : '') + '</td></tr>';
   }).join('');
+  Array.prototype.forEach.call(body.querySelectorAll('button.rp-del'), function (b) {
+    b.addEventListener('click', function () { deleteDay(b.getAttribute('data-day'), b.getAttribute('data-n'), b); });
+  });
+}
+
+async function deleteDay(day, n, btn) {
+  if (!confirm('Delete the stored replay results of ' + day + ' (' + n + ' finished runs and their trades)? This cannot be undone. ' +
+               'The market tapes and GPU results are kept.')) return;
+  btn.disabled = true;
+  try {
+    const resp = await fetch('/api/replay/day?day=' + encodeURIComponent(day), { method: 'DELETE' });
+    const data = await readJson(resp);
+    if (!resp.ok) throw new Error((data && data.detail) || ('HTTP ' + resp.status));
+    toast('Deleted ' + data.deletedRuns + ' runs and ' + data.deletedTrades + ' trades of ' + day);
+  } catch (e) {
+    toast('Could not delete: ' + e.message);
+  }
+  loadStatus();
+  loadResults();
 }
 
 function renderReplayWorkers(list) {
@@ -209,9 +231,90 @@ async function loadResults() {
   }
 }
 
+// ───────────── GPU runs (Colab notebook), added 2026-12-27 ─────────────
+const RP_HIST_LO = -30000, RP_HIST_STEP = 100;        // must match HIST_* in app/replay/gpuspace.py
+let gpuRuns = [], gpuShown = '', gpuShownDone = -1, gpuSeq = 0;
+
+function gpuPct(hist, q) {
+  let total = 0; for (let i = 0; i < hist.length; i++) total += hist[i];
+  if (!total) return 0;
+  let acc = 0;
+  for (let i = 0; i < hist.length; i++) { acc += hist[i]; if (acc >= q * total) return RP_HIST_LO + RP_HIST_STEP * i; }
+  return RP_HIST_LO + RP_HIST_STEP * hist.length;
+}
+
+function gpuDials(run) {                                   // [{name, tags, base}] or null for runs registered without the tag table
+  const d = run && run.dials;
+  return Array.isArray(d) && d.length && typeof d[0] === 'object' ? d : null;
+}
+
+async function loadGpuRuns(force) {
+  let data;
+  try { data = await rpGet('/api/replay/gpu/runs'); } catch (e) { rpEl('rp-gpu-sum').textContent = 'Could not read the GPU runs: ' + e.message; return; }
+  gpuRuns = data.runs || [];
+  const sel = rpEl('rp-gpu-run');
+  const keep = sel.value || gpuShown;
+  sel.innerHTML = gpuRuns.map(function (r) {
+    return '<option value="' + escHtml(r.runId) + '">' + escHtml((r.days || []).join(', ') + ' · ' + r.chunksDone + '/' + r.chunksTotal +
+      ' chunks · ' + (r.ageSeconds < 3600 ? Math.round(r.ageSeconds / 60) + ' min ago' : r.updatedAt.slice(0, 16).replace('T', ' '))) + '</option>';
+  }).join('');
+  if (!gpuRuns.length) { rpEl('rp-gpu-top').innerHTML = ''; rpEl('rp-gpu-values').innerHTML = ''; return; }
+  sel.value = (keep && gpuRuns.some(function (r) { return r.runId === keep; })) ? keep : gpuRuns[0].runId;
+  const cur = gpuRuns.find(function (r) { return r.runId === sel.value; });
+  // the merge is the expensive part: only repeat it when the chunk count changed (or on Refresh)
+  if (force || sel.value !== gpuShown || (cur && cur.chunksDone !== gpuShownDone)) loadGpuResults(sel.value, cur ? cur.chunksDone : 0);
+}
+
+async function loadGpuResults(runId, done) {
+  const seq = ++gpuSeq;
+  let res;
+  try { res = await rpGet('/api/replay/gpu/results?run_id=' + encodeURIComponent(runId) + '&top=20'); }
+  catch (e) { if (seq === gpuSeq) rpEl('rp-gpu-sum').textContent = 'Could not load this run: ' + e.message; return; }
+  if (seq !== gpuSeq) return;
+  gpuShown = runId; gpuShownDone = done;
+  renderGpuResults(res);
+}
+
+function renderGpuResults(res) {
+  const m = res.merged || {}, sum = rpEl('rp-gpu-sum'), top = rpEl('rp-gpu-top'), vals = rpEl('rp-gpu-values');
+  if (!m.chunks) { sum.textContent = 'No finished chunk yet.'; top.innerHTML = ''; vals.innerHTML = ''; return; }
+  const wv = Math.max(1, m.wide_valid);
+  sum.innerHTML = '<b>' + res.chunksDone + ' of ' + res.chunksTotal + '</b> chunks finished · <b>' + rpInt(m.valid) + '</b> combinations calculated (' +
+    rpInt(m.invalid) + ' skipped: they break the Settings-page rules) · ' + rpInt(m.with_trades) + ' made a trade · ' + rpInt(m.profitable) + ' ended in profit' +
+    '<br>Fully random half (' + rpInt(m.wide_valid) + '): ' + (100 * m.wide_with_trades / wv).toFixed(1) + '% made a trade · ' +
+    (100 * m.wide_profitable / wv).toFixed(2) + '% ended in profit · net per combination: median ' + rpMoney(gpuPct(m.hist, 0.5)) +
+    ', 90th percentile ' + rpMoney(gpuPct(m.hist, 0.9)) + ', 99th ' + rpMoney(gpuPct(m.hist, 0.99)) + ' · best found ' + rpMoney(m.best) + ' (rupees, all days together)';
+  const dials = gpuDials(res.run);
+  top.innerHTML = (m.top || []).map(function (r, i) {
+    let diff;
+    if (dials) {
+      diff = dials.map(function (d, k) { return r.picks[k] !== d.base ? d.name + '=' + d.tags[r.picks[k]] : null; })
+                  .filter(Boolean).join(', ') || '(live settings)';
+    } else { diff = 'setting numbers: ' + r.picks.join(','); }
+    const days = (r.days || []).map(function (d) { return d[0].slice(5) + ' ' + rpMoney(d[1] - d[2]); }).join(' / ');
+    return '<tr><td class="card-title">' + (i + 1) + '</td>' +
+      '<td data-label="Net" class="' + rpCls(r.net) + '">' + rpMoney(r.net) + '</td>' +
+      '<td data-label="Gross" class="' + rpCls(r.gross) + '">' + rpMoney(r.gross) + '</td>' +
+      '<td data-label="Trades">' + r.trades + '</td>' +
+      '<td data-label="Per day (net)">' + escHtml(days) + '</td>' +
+      '<td data-label="Settings">' + escHtml(diff) + '</td></tr>';
+  }).join('');
+  vals.innerHTML = dials ? dials.map(function (d, k) {
+    const cells = d.tags.map(function (tag, j) {
+      const v = m.values[k][j], n = v[0];
+      return escHtml(tag) + ': ' + (n ? '<span class="' + rpCls(v[1] / n) + '">' + rpMoney(v[1] / n) + '</span>' : '-');
+    }).join(' &nbsp;|&nbsp; ');
+    return '<tr><td class="card-title">' + escHtml(d.name) + '</td><td data-label="Average net">' + cells + '</td></tr>';
+  }).join('') : '<tr><td colspan="2">This run was registered by an older notebook without the setting names; run the new notebook to see them.</td></tr>';
+}
+
 function startReplayPage() {
   loadStatus();
   loadResults();
+  loadGpuRuns(false);
+  rpEl('rp-gpu-run').addEventListener('change', function () { loadGpuRuns(true); });
+  rpEl('rp-gpu-refresh').addEventListener('click', function () { loadGpuRuns(true); });
+  setInterval(function () { if (!document.hidden) loadGpuRuns(false); }, 20000);
   setInterval(function () { if (!document.hidden) loadStatus(); }, REPLAY_STATUS_MS);
   setInterval(function () { if (!document.hidden) loadResults(); }, REPLAY_RESULTS_MS);
   rpEl('rp-since').addEventListener('change', loadResults);
