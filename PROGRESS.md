@@ -2,6 +2,29 @@
 
 Files with uncommitted changes before pass 6 started (2026-12-24 15:23 UTC): none.
 
+## 2026-12-26 evening, replay: "dials" (every dial one at a time) and random mixes (edited, NOT rebuilt; needs `sweep`)
+- User request: test each of the 23 trading dials one at a time, then random mixes of all dials.
+- `app/replay/combos.py`: new `DIALS` table (23 dials, 2-5 values each; BN and NF changed together; the entry
+  threshold and agreeing weight included), `build_dials()` (baseline + every dial moved to each other value = 54 combinations),
+  `build_mix(n, seed)` (random mixes, deterministic: half "local" = 2-4 dials moved, half "wide" = all dials random; only
+  combinations the Settings page would accept: scan < cutoff, window1 < window2 <= cutoff, not both trend filters, stop above the
+  spread penalty), `COMBO_SETS` now has `stage1` (unchanged, 30), `dials` (54), `mix` (baseline + 300) and `all` (354).
+  `SWEEP_RANDOM_N` (default 300, max 5000) and `SWEEP_RANDOM_SEED` size/seed the mixes; a larger N only ADDS combinations.
+  `combo_id` is unchanged, so 25 of the 30 stage1 combinations are the same ids as in `dials` and keep their finished results.
+- `docker-compose.yml`: `SWEEP_COMBOS` default `stage1` -> `all`; `SWEEP_RANDOM_N`, `SWEEP_RANDOM_SEED` added. Takes effect only when `sweep` is rebuilt.
+- Not changed: the engine, the live app, the Replay page (rankings still show only the days every current combination finished,
+  so after the switch the new combinations must finish a day before it counts; Dec 21 has no ticks any more).
+- Cost: about 354 runs per day at about 65 s each and 3 workers = roughly 2 runs per minute, i.e. about 3 hours per day of data.
+- Tests (unit, `mano-sweep` image): no duplicate ids, every combination valid, deterministic, stable prefix when N grows, baseline id
+  equals stage1's, all 45 keys exist in `cfg`. Engine check on a Dec 24 cache built from the API: see the next entry.
+- Engine check (real day cache built from the API for Dec 24, run inside the `mano-sweep` container, then deleted): 14
+  combinations (baseline, entry delay 0, scan 09:20, cutoff 14:45, window2 13:45-14:45, min range 10/5, real prices off, trend
+  "with", threshold 0.20, ITM 400/200 and mixes 001-004) all ran with `errors` empty and `no_price_passes` 0. Trades: baseline 0 (as
+  on the earlier DB-built Dec 24 test), "with-trend" 10 (gross -841, net -1,597), mix_002 11 (gross +224, net -671), the rest 0.
+  Time 36-55 s per run alone, ~2.5 min each when 3 run at once on the busy machine. The first attempt of the check script had no
+  `__main__` guard, so its spawned workers re-ran it and re-started the API pull; killed within a minute, nothing else touched.
+- Warning for reading results: with 4 days of data the best mix is mostly luck; judge only by the one-at-a-time rows and by days not used to pick.
+
 ## 2026-12-26 16:07 UTC, batch btpart, item 2 (edited, NOT rebuilt; needs `sweep` image)
 - `app/replay/report.py`: a current combination with no finished day (e.g. one that fails every run) was silently left
   out of the ranking. A `WARNING: ... have no results and are not ranked: <labels>` line now names it. Ranking unchanged.

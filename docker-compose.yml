@@ -72,7 +72,10 @@ services:
       SWEEP_FEED_DIR: /data/feed
       SWEEP_CACHE_DIR: /data/replay-cache
       SWEEP_WORKERS: ${SWEEP_WORKERS:-3}
-      SWEEP_COMBOS: ${SWEEP_COMBOS:-stage1}
+      # stage1 = 30 one-at-a-time | dials = every dial one at a time (~54) | mix = baseline + random mixes | all = dials + mixes
+      SWEEP_COMBOS: ${SWEEP_COMBOS:-all}
+      SWEEP_RANDOM_N: ${SWEEP_RANDOM_N:-300}
+      SWEEP_RANDOM_SEED: ${SWEEP_RANDOM_SEED:-20261226}
       SWEEP_SAVE_TRADES: ${SWEEP_SAVE_TRADES:-1}
       SWEEP_IDLE_S: ${SWEEP_IDLE_S:-300}
       # 2026-12-26: where the replay days come from. api (default) = the backend REST API `historical-data?include_info=true`

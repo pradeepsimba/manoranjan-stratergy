@@ -1,3 +1,5 @@
+> **2026-12-26 evening (edited, NOT rebuilt; needs `sweep`):** new replay combination sets in `app/replay/combos.py`: `dials` (baseline + each of the 23 dials one at a time, 54), `mix` (baseline + random mixes, `SWEEP_RANDOM_N` default 300, seeded) and `all`; compose default `SWEEP_COMBOS` is now `all`. See PROGRESS.md.
+
 > **2026-12-26 (edited, NOT rebuilt; needs `app` and `sweep`):** new `/replay` page (`static/replay.html`, `static/js/replay.js`, `app/api/replay_api.py`) shows the replay's progress and results; the sweep writes a one-row `sweep_status` table (heartbeat 30 s). The API module only READS the `sweep_*` tables with SQL and imports nothing from `app/replay` (the live app still never imports replay code). See PROGRESS.md.
 
 > **2026-12-26 (edited, NOT rebuilt):** the feed recorder is REMOVED (`app/replay/recorder.py`, compose service `feed-recorder`, its start in `docker.sh`); the replay takes its days from the backend API. Older notes below that describe the recorder are history. `feedlog.py` (file reader) stays. See PROGRESS.md.

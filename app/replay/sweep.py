@@ -10,7 +10,7 @@ Loop forever:
   4. nothing pending -> sleep and look again (a new day completes at 15:40 IST).
 
 Environment: POSTGRES_DSN (the nifty DB), SWEEP_FEED_DIR=/data/feed, SWEEP_CACHE_DIR=/data/replay-cache,
-SWEEP_WORKERS=3, SWEEP_COMBOS=stage1, SWEEP_SAVE_TRADES=1, SWEEP_IDLE_S=300, SWEEP_EXACT=0, SWEEP_ONLY_DAYS (comma list, tests),
+SWEEP_WORKERS=3, SWEEP_COMBOS=stage1|dials|mix|all (compose default all; SWEEP_RANDOM_N, SWEEP_RANDOM_SEED size/seed the random mixes), SWEEP_SAVE_TRADES=1, SWEEP_IDLE_S=300, SWEEP_EXACT=0, SWEEP_ONLY_DAYS (comma list, tests),
 SWEEP_SOURCE=api|files|auto|db (default api: the ticks come from the backend REST API `historical-data?include_info=true`, see
 apisource.py: no database access, never during market hours, the day cache is a TEMPORARY working file that is deleted when the
 day's runs are all finished; `files` = only the recorder's files; `auto` = the file when the day's recording is complete, else the
