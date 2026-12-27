@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.dashboard import router, set_services, ws_router
 from app.api.replay_api import router as replay_router, set_db as set_replay_db
+from app.api.replay_worker_api import router as replay_worker_router
 from app.auth import (
     COOKIE_NAME, SESSION_MAX_AGE_SEC, check_credentials, is_logged_in,
     limiter as login_limiter, make_session_token, require_login_page,
@@ -61,6 +62,7 @@ app = FastAPI(title="Bank Nifty Options Paper Trader", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 
 app.include_router(router)
+app.include_router(replay_worker_router)   # /api/replay-worker/* (bearer token REPLAY_WORKER_TOKEN; 404 when the token is unset)
 app.include_router(replay_router)   # /api/replay/* (read-only view of the replay sweep, login required)
 app.include_router(ws_router)   # /ws/dashboard - login cookie checked inside the handler
 

@@ -64,6 +64,8 @@ function renderReplayStatus(s) {
   if (s.lastError) { err.style.display = ''; err.textContent = 'Last error: ' + s.lastError; }
   else { err.style.display = 'none'; err.textContent = ''; }
 
+  renderReplayWorkers(s.workers || []);
+
   const body = rpEl('rp-days-body');
   const days = s.days || [];
   if (!days.length) {
@@ -77,6 +79,24 @@ function renderReplayStatus(s) {
       '<td data-label="Finished runs">' + d.done + ' / ' + d.total + '</td>' +
       '<td data-label="Progress"><div class="rp-bar"><span style="width:' + p + '%"></span></div></td>' +
       '<td data-label="State">' + escHtml(d.state) + '</td></tr>';
+  }).join('');
+}
+
+function renderReplayWorkers(list) {
+  const panel = rpEl('rp-workers-panel');
+  if (!list.length) { panel.style.display = 'none'; return; }
+  panel.style.display = '';
+  rpEl('rp-workers-body').innerHTML = list.map(function (w) {
+    const state = w.reporting ? (RP_STATE_TEXT[w.state] || String(w.state || '—')) : 'Not reporting';
+    const runs = w.runsTotal ? (w.runsDone + ' / ' + w.runsTotal) : '—';
+    const age = w.ageSeconds == null ? '—' : (w.ageSeconds < 120 ? w.ageSeconds + ' s ago' : Math.round(w.ageSeconds / 60) + ' min ago');
+    const note = w.lastError ? ' — ' + w.lastError : (w.detail ? ' — ' + w.detail : '');
+    return '<tr>' +
+      '<td class="card-title">' + escHtml(w.id) + '</td>' +
+      '<td data-label="State">' + escHtml(state + note) + '</td>' +
+      '<td data-label="Day">' + escHtml(w.day || '—') + '</td>' +
+      '<td data-label="Runs">' + escHtml(runs) + '</td>' +
+      '<td data-label="Last news">' + escHtml(age) + '</td></tr>';
   }).join('');
 }
 

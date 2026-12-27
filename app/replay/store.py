@@ -7,6 +7,7 @@ schema code is not touched). Reads/writes only these tables.
             no_price_passes, n_errors, run_s, base JSONB, created_at)            PK (combo_id, day)
   sweep_trade(combo_id, day, idx, instrument, direction, strike, option_type, entry_time, exit_time, entry_premium,
               exit_premium, gross, fees, exit_reason, score)                      PK (combo_id, day, idx)
+  sweep_worker(worker_id PK, data JSONB, updated_at)   one row per REMOTE worker (Colab), written through /api/replay-worker/progress
   sweep_status(id = 1, data JSONB, updated_at)   one row, written by the running sweep (state, current day, runs done) and
                                                  read by the app's /replay page; a heartbeat refreshes `updated_at`
 
@@ -66,6 +67,11 @@ CREATE TABLE IF NOT EXISTS sweep_trade (
 );
 CREATE TABLE IF NOT EXISTS sweep_status (
     id         INT PRIMARY KEY CHECK (id = 1),
+    data       JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS sweep_worker (
+    worker_id  TEXT PRIMARY KEY,
     data       JSONB NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );

@@ -27,7 +27,7 @@ import glob
 import json
 import re
 import shutil
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 from concurrent.futures.process import BrokenProcessPool
 import multiprocessing as mp
@@ -416,8 +416,32 @@ class Sweep:
             await self._publish()
             ih = await history.load_index_history(self.dsn, day)
 
+            gate = asyncio.Semaphore(self.workers)             # only `workers` runs are really started at a time (see below)
+
+            async def finished_elsewhere(cid: str) -> bool:
+                """A remote worker (Colab) may have finished this pair while it waited: do not run it twice. Checked at the
+                moment the run really starts; any trouble reading the table means 'run it'."""
+                try:
+                    c2 = await store.connect(self.dsn)
+                    try:
+                        return bool(await c2.fetchval(
+                            "SELECT 1 FROM sweep_day WHERE combo_id = $1 AND day = $2 AND engine_version = $3",
+                            cid, date.fromisoformat(day), ENGINE_VERSION))
+                    finally:
+                        await c2.close()
+                except Exception:                                                    # noqa: BLE001
+                    return False
+
             async def one(cid: str):
                 params = combos_mod.full_params(by_id[cid])
+                async with gate:
+                    if self.stop:
+                        return cid, None, "STOPPED"
+                    if await finished_elsewhere(cid):
+                        return cid, None, "ALREADY_DONE"
+                    return await run_it(cid, params)
+
+            async def run_it(cid: str, params: dict):
                 try:
                     return cid, await loop.run_in_executor(pool, run_one, self.cache_dir, day, params, ih, self.exact), None
                 except BrokenProcessPool:
@@ -432,6 +456,12 @@ class Sweep:
             try:
                 for coro in asyncio.as_completed(tasks):
                     cid, res, err = await coro
+                    if err == "STOPPED":
+                        continue
+                    if err == "ALREADY_DONE":
+                        log(f"day {day} {by_id[cid]['label']}: already finished by another worker - skipped")
+                        self.status["runs_done"] = int(self.status.get("runs_done", 0)) + 1
+                        continue
                     if err == "POOLBROKEN":
                         # a worker died (likely out of memory): not this combination's fault. Retry the day with fewer workers.
                         if not broken:

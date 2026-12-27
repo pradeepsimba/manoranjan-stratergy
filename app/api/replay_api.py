@@ -113,11 +113,32 @@ def rank(rows: List[dict], current: Dict[str, str], since: Optional[date]) -> Di
     return out
 
 
+async def _read_workers(conn) -> List[Dict[str, Any]]:
+    """Remote workers (Colab) that reported in the last 2 days; [] if the table does not exist yet."""
+    import json
+    try:
+        rows = await conn.fetch("SELECT worker_id, data, extract(epoch FROM now() - updated_at) AS age_s FROM sweep_worker "
+                                "WHERE updated_at > now() - interval '2 days' ORDER BY updated_at DESC LIMIT 20")
+    except asyncpg.UndefinedTableError:
+        return []
+    out = []
+    for r in rows:
+        d = r["data"]
+        if isinstance(d, str):
+            d = json.loads(d)
+        age = float(r["age_s"])
+        out.append({"id": r["worker_id"], "state": d.get("state"), "detail": d.get("detail", ""), "day": d.get("day"),
+                    "runsDone": d.get("runs_done", 0), "runsTotal": d.get("runs_total", 0), "lastError": d.get("last_error"),
+                    "where": d.get("where", ""), "startedAt": d.get("started_at"), "ageSeconds": round(age),
+                    "reporting": age <= STALE_AFTER_S})
+    return out
+
+
 @router.get("/api/replay/status")
 async def replay_status() -> Dict[str, Any]:
     pool = _pool()
     empty: Dict[str, Any] = {"available": False, "reporting": False, "state": "no_status",
-                             "message": "the replay container has not reported yet", "days": [], "totals": {"done": 0, "total": 0}}
+                             "message": "the replay container has not reported yet", "days": [], "totals": {"done": 0, "total": 0}, "workers": []}
     if pool is None:
         return empty
     try:
@@ -128,6 +149,7 @@ async def replay_status() -> Dict[str, Any]:
             done_rows = await conn.fetch(
                 "SELECT day, count(*) AS n FROM sweep_day WHERE engine_version = $1 AND combo_id = ANY($2::text[]) GROUP BY day",
                 version, list(current)) if version is not None and current else []
+            workers = await _read_workers(conn)
     except asyncpg.UndefinedTableError:
         empty["message"] = "the replay tables do not exist yet (the replay container creates them on its first pass)"
         return empty
@@ -158,6 +180,7 @@ async def replay_status() -> Dict[str, Any]:
         "ageSeconds": round(status["age_s"]) if status else None, "lastError": data.get("last_error"),
         "combinations": total_combos, "days": day_rows,
         "totals": {"done": sum(r["done"] for r in day_rows), "total": total_combos * len(day_rows)},
+        "workers": workers,
     }
 
 

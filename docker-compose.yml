@@ -18,6 +18,9 @@ services:
     logging: *default-logging
     environment:
       TZ: Asia/Kolkata
+      # 2026-12-27: bearer token for /api/replay-worker/* (the Colab replay worker). Empty/short = those endpoints answer 404.
+      # Create one with: python3 -c "import secrets;print(secrets.token_urlsafe(32))"  and put it in .env as REPLAY_WORKER_TOKEN.
+      REPLAY_WORKER_TOKEN: ${REPLAY_WORKER_TOKEN:-}
       # Connects to PostgreSQL running on the host machine.
       # host.docker.internal resolves to the host via the mapping below (Linux).
       POSTGRES_DSN: ${POSTGRES_DSN:-postgresql://postgres:postgres@host.docker.internal:5432/trading_db}

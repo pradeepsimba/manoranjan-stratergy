@@ -161,6 +161,18 @@
     <div class="rp-err" id="rp-error" style="display:none"></div>
   </div>
 
+  <div class="panel" id="rp-workers-panel" style="display:none">
+    <div class="panel-header"><span class="panel-title">Remote workers (Colab)</span></div>
+    <div class="panel-body">
+      <div class="tbl-wrap expanded">
+        <table class="cardify">
+          <thead><tr><th>Worker</th><th>State</th><th>Day</th><th>Runs</th><th>Last news</th></tr></thead>
+          <tbody id="rp-workers-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
   <div class="panel">
     <div class="panel-header"><span class="panel-title">Days</span></div>
     <div class="panel-body">
@@ -222,6 +234,6 @@
 </div>
 
 <script src="/js/util.js?v=50"></script>
-<script src="/js/replay.js?v=1"></script>
+<script src="/js/replay.js?v=2"></script>
 </body>
 </html>

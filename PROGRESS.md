@@ -2,6 +2,39 @@
 
 Files with uncommitted changes before pass 6 started (2026-12-24 15:23 UTC): none.
 
+## 2026-12-27, Colab replay worker + worker API (edited, NOT rebuilt; needs `app` and `sweep`; user request)
+- Goal: run replay (combination, day) pairs on Google Colab, data from the public backend API like the sweep, results and progress
+  sent through an API, resumable. NOTE: the replay is the real Python strategy on a simulated clock, so the **GPU is not used**;
+  Colab only adds a computer (free Colab ~2 CPUs, no faster than this machine).
+- New `app/api/replay_worker_api.py` (router `/api/replay-worker/*`, bearer token `REPLAY_WORKER_TOKEN`, 404 when unset or under 24
+  chars, constant-time compare): `ping`, `plan?day=` (the sweep's current combinations with full params + engine version + pairs
+  already finished that day = the resume list), `index-history?day=` (the worker has no database), `result` (validated, stored with
+  `store.save_result`, the same rows as the sweep), `progress` (table `sweep_worker`, one row per worker), `bundle` (zip of `app/*.py`
+  with any `postgres://...` text replaced, plus requirements.txt, so Colab runs the server's own code). Wired in `main.py`;
+  `docker-compose.yml` passes `REPLAY_WORKER_TOKEN` to `app` (put it in `.env`: I never touch `.env`).
+- `app/replay/store.py`: `sweep_worker` table added to SCHEMA. `app/api/replay_api.py`: `/api/replay/status` now has `workers`;
+  `static/replay.html` + `js/replay.js` (v2): "Remote workers (Colab)" panel (hidden when none).
+- New `app/replay/worker.py` (`python -m app.replay.worker --server URL --day D --cache-dir .. --state-dir ..`): checks the day, asks
+  the plan, re-sends unsent results (outbox), builds the day file from the API (never 09:00-15:40 IST; optional Drive backup copy),
+  runs pending combinations with the sweep's own `run_one` (one run per process, 2 runs at once by default on small machines),
+  writes each result to the outbox BEFORE uploading, heartbeat every 30 s, deletes the day file when the server shows the day finished.
+  Needs Python 3.11+. New notebook `colab/replay_worker.ipynb` (asks date, optional Drive, token from Colab Secrets or hidden prompt).
+- Tests (throwaway Postgres 18 + real `main.app`, worker in a clean `python:3.13-slim` container with a fresh pip install of
+  requirements.txt, real Dec 24 ticks from the API): API checks 23/23 (auth, validation, NaN, sizes, bundle has no DSN); worker run
+  = `trend_mode=with` 10 trades gross -840.75 net -1,597.14 (same as the in-container run), baseline 0, delay 0: 0; killed after
+  2 results, the rerun said "2 of 3 finished, 1 to run", reused the day file and finished; `/api/replay/status|results|trades`
+  show them; unit checks (upload ok/400/409/network down/5xx retry, flush, Drive copy, wrong token, fail-closed token) pass;
+  Node fake-DOM test of the new panel 8/8. NOT tested: a real Colab runtime, Colab reaching `algo.vaangamart.com:8082`, Drive mounting.
+- Overlap fix (second pass): `worker.py` runs pending combinations in REVERSE order with only `workers` runs in flight and re-reads the
+  server's finished list before each start; `sweep.py` `run_day` now starts only `workers` runs at a time (a semaphore) and, at the
+  moment a run would start, skips the pair if `sweep_day` already has it ("already finished by another worker"), so the two meet in
+  the middle. Test (throwaway Postgres, real Dec 24 day file): worker with 1 run at a time ran delay0, trend_with, skipped baseline
+  (inserted as finished elsewhere); the sweep ran baseline, scan 09:20 and skipped scan 09:45 (inserted while it ran). Needs `sweep` rebuilt.
+  Notebook downloads the bundle with urllib (no httpx needed before pip); the worker reports a lost connection cleanly.
+- Limits: two workers (or a worker and the local sweep) can run the same pair: wasted work only (the save replaces the row).
+  A leaked token lets someone write replay results and download the app's python files: keep it in Colab Secrets, rotate in `.env`.
+  Pulls are blocked 09:00-15:40 IST, so if this machine is only on 09:00-16:00 the pull window is short.
+
 ## 2026-12-27, docker.sh deploy also rebuilds and restarts `sweep` (edited; user request)
 - `docker.sh deploy` now runs `docker compose up -d --build app caddy nginx sweep` (before: sweep only started with `--no-recreate`, never rebuilt). A restart loses only the run in progress; finished pairs are saved. Not for market hours. `bash -n` only; deploy not run. Backup: `AUTOPILOT/scratch/backups/20261227-dockersh/`.
 
