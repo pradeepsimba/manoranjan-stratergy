@@ -8,6 +8,10 @@ schema code is not touched). Reads/writes only these tables.
   sweep_trade(combo_id, day, idx, instrument, direction, strike, option_type, entry_time, exit_time, entry_premium,
               exit_premium, gross, fees, exit_reason, score)                      PK (combo_id, day, idx)
   sweep_worker(worker_id PK, data JSONB, updated_at)   one row per REMOTE worker (Colab), written through /api/replay-worker/progress
+  sweep_tape(day, bn_offset, nf_offset PK, tape_version, engine_version, meta, data BYTEA)   the recorded market tapes the GPU run
+                                                 simulates over (app/replay/tape.py, written by app/replay/tapebuild.py)
+  sweep_gpu_run(run_id PK, data JSONB), sweep_gpu_chunk(run_id, chunk PK, data JSONB)   one row per finished chunk of a GPU run
+                                                 (top rows + per-dial-value statistics only, never one row per combination)
   sweep_status(id = 1, data JSONB, updated_at)   one row, written by the running sweep (state, current day, runs done) and
                                                  read by the app's /replay page; a heartbeat refreshes `updated_at`
 
@@ -74,6 +78,29 @@ CREATE TABLE IF NOT EXISTS sweep_worker (
     worker_id  TEXT PRIMARY KEY,
     data       JSONB NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS sweep_tape (
+    day            DATE NOT NULL,
+    bn_offset      REAL NOT NULL,
+    nf_offset      REAL NOT NULL,
+    tape_version   INTEGER NOT NULL,
+    engine_version INTEGER NOT NULL,
+    meta           JSONB NOT NULL,
+    data           BYTEA NOT NULL,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (day, bn_offset, nf_offset)
+);
+CREATE TABLE IF NOT EXISTS sweep_gpu_run (
+    run_id     TEXT PRIMARY KEY,
+    data       JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS sweep_gpu_chunk (
+    run_id     TEXT NOT NULL REFERENCES sweep_gpu_run(run_id) ON DELETE CASCADE,
+    chunk      INTEGER NOT NULL,
+    data       JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (run_id, chunk)
 );
 """
 

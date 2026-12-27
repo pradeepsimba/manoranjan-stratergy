@@ -2,6 +2,74 @@
 
 Files with uncommitted changes before pass 6 started (2026-12-24 15:23 UTC): none.
 
+## 2026-12-27 (later), GPU replay: self-contained Colab notebook, simulator checked against the real engine (edited, NOT rebuilt; needs `app` and `sweep`; user request "I want millions of combination just make the colab code uses gpu", then "don't get code from anywhere, do the code in the notebook")
+- Design (the strategy is NOT ported to the GPU): the real engine runs each day ONCE per ITM-offset pair with entries off and records a
+  **tape** of every pass that can matter (`app/replay/tape.py`, via the default-off `on_pass` hook added to `engine.py`): index prices,
+  tick sequence, feed flag, basket score + agreeing weights, day colour, 3-bar range, option prices+stamps. Everything that depends on
+  the settings (gates, filters, entry/exit fill delays, target/stop/time-stop, cooldown, cap, windows) is then re-simulated over the
+  tape by `app/replay/gpukernel.py`: ONE source, compiled by numba as a CPU function (tests here) and as a CUDA kernel (one thread
+  per combination, used by Colab). `gpusim.py` is a plain scalar reference of the same logic; `gpupack.py` packs a tape for the kernel;
+  `gpuspace.py` is the combination space (21 dials of `combos.DIALS`; `real_prices` fixed on, `itm_offset` picks the tape; 1.45e11
+  combinations; combination k comes from (seed, k) alone, half "local" mixes, half wide; invalid ones per the Settings rules skipped);
+  `gpuspace_build.py` turns `combos.DIALS` into the kernel table. Kept in the tape/simulator: windows, scan/cutoff, cooldown, cap, trend
+  filters, flat filter + min range, entry delay/exit delay/max wait, target/stop/time-stop, spread, threshold, agreeing weight, price
+  max age. NOT modelled: Black-Scholes pricing (real recorded option prices only), `USE_REAL_OPTION_PRICES=False`, a threshold under
+  0.15 (the tape only keeps candidate passes: |score| >= 0.15 plus 120 s after; the smallest dial value is 0.20, the longest exit
+  path 30 s + delays).
+- Server side: `app/replay/tapebuild.py` (`docker compose run --rm sweep python -m app.replay.tapebuild --day D`, or `--import-dir DIR`)
+  builds/stores tapes in new table `sweep_tape` (about 2 MB each, 3 per day); `replay_worker_api.py` got `gpu/tapes`, `gpu/tape`,
+  `gpu/run` (register + the list of finished chunks = resume), `gpu/chunk` (top rows + per-dial-value sums + a histogram, ~6 KB; never
+  one row per combination; tables `sweep_gpu_run`, `sweep_gpu_chunk`), `gpu/results` (merged by `gpumerge.py`, stdlib only), `gpu/runs`;
+  progress reuses `/progress`. All behind the same token.
+- Notebook `colab/replay_gpu.ipynb` (built by `colab/build_gpu_notebook.py` from the tested module files; NO code download): token ->
+  GPU check -> asks dates + number of combinations -> downloads the day's three tapes -> compiles the CUDA kernel -> runs chunks of
+  262,144 (progress + chunk result to the server after each, outbox on disk for a failed upload, resume = ask the server which chunks are
+  done) -> prints the result read back from the server (counts, percentiles, best combinations in dial words, per-value averages).
+  Private copy with the token: `/home/ubuntu/Desktop/Algo/colab-private/replay_gpu_with_token.ipynb` (mode 600; never commit).
+- **Checks run (Dec 22, 23 on tapes recorded from the saved API ticks; engine runs ~35 s each):** the scalar simulator against the REAL
+  replay engine, trade by trade (instrument, direction, strike, entry within 1 s, exit within 2 s, gross to the paisa): Dec 22 dials 53/53
+  identical + 71/71 random mixes identical; Dec 23 dials 53/53 + 38/38 mixes; Dec 24 dials 53/53 + 38/38 mixes = **306 of 306 combination-days identical, 0 different** (96 more combinations have real prices off, outside the GPU space). Those runs
+  contain both instruments, BUY and SELL, all three exit reasons, up to 12+ trades a day. The numba kernel equals the scalar reference on
+  225 combinations (0 mismatches); the CUDA-compiled kernel under numba's CUDA simulator equals the CPU kernel (12 combinations, 9 with
+  trades). Space: decoded settings equal `combos.full_params` -> `params_row` and validity equals `combos._valid` on 4,000 random picks.
+  API: 35/35 checks on a throwaway Postgres + the real `main.app` (auth, validation, NaN, sizes, idempotent chunk upsert, resume list,
+  merge). Notebook: all cells run end to end on CPU against that server (2 days, 5 chunks; same inputs again = "3 of 3 finished"), outbox
+  and error-handling unit checks pass. Speed here: the real engine 35-60 s per combination-day; the CPU kernel 0.3 s for 225
+  combinations over a whole day on 8 threads. **NOT verified: any real GPU run** (no GPU here), the CUDA compile on a real NVVM,
+  real GPU speed, Colab reaching the server, `tapebuild` against the live API (only the tape recorder and `--import-dir` were run).
+- How to read results: a faster, simplified copy of the strategy, exact against the real engine on the days above, not a new strategy.
+  The best combinations must be re-checked on the real replay (that needs the day's ticks; they are kept about 4 days), and a few days
+  cannot separate skill from luck: the notebook prints the median/percentiles next to the best for that reason.
+- Second pass after an independent review (all done, tested): (1) the SHIPPED kernel (through `pack_tape`, all nine tapes: 3 days x 3
+  ITM pairs, with different strike tables) checked against the real engine's trades: 306 of 306 identical, 0 different. (2) `/gpu/results`
+  merged every chunk inside the live app's event loop: now `asyncio.to_thread`, runs capped at 2,000 chunks (the notebook asks for at
+  most 200,000,000 combinations = 763 chunks); measured 300 chunks of 34 KB: 0.73 s to merge, a ping every 10 ms stayed under 0.15 s.
+  (3) a new date needs its tapes: the **sweep now records them itself** (`Sweep._ensure_tapes`, env `SWEEP_TAPES=1`, in `pass_once`
+  before the API day cache is deleted; 2 tries per day, never raises; tests with a fake recorder 4/4) and `tapebuild` can be run by hand
+  or with `--import-dir`. `tapebuild` was run end to end against the real API for Dec 24 (pull 343 s, 3 tapes in ~150 s each, stored,
+  cache removed again) and the stored tapes are byte-for-byte the same arrays as the earlier recordings (deterministic). (4) the
+  notebook self-tests the GPU build before the long run (256 combinations: CPU build vs GPU build, same trade counts and gross within
+  0.01 per trade, otherwise it stops with a message), measures combinations per second and prints a time estimate; checked with numba's
+  CUDA simulator (pass and a forced mismatch). If Colab's numba cannot find the CUDA toolkit the message says what to try
+  (`!pip install -q numba-cuda`, restart); the notebook never installs anything itself. (5) the notebook that ships
+  (`colab/replay_gpu.ipynb`) was run end to end again (2 days, 4 chunks, then the same again = resume, nothing recomputed).
+- Third pass (review of the end-to-end output): the "average net per value" table favoured the live value of every dial, because the
+  "local" half of the combinations (close to the live settings, few trades) was compared with the "wide" half (many trades, bigger
+  losses). Chunk format 2: per-value averages, the histogram and the "profitable" share are computed over the WIDE half only (odd k,
+  every value equally likely); the best-combinations list uses both halves but has no repeated combination (pool of 6x, deduplicated
+  in each chunk and again in `gpumerge`); `run_id` includes the chunk format; the server rejects other formats. Re-run on 3 days with
+  60,000 combinations: spread 0.5 / 1.0 / 1.5 now average -2,831 / -3,969 / -5,367 (a smaller spread must be better), `trend_mode`
+  against beats with/none, higher threshold, longer cooldown and fewer trades lose less, and the live value no longer wins every
+  dial. In that sample 5.5% of the random mixes ended in profit over the 3 days, the median was -1,500 and the best +1,845: the best
+  one is mostly luck. The notebook also tells a user whose GPU is attached but unusable by numba to `!pip install -q numba-cuda`.
+- Known limit, not hit by any of the 306 checks: the tape records an observe run in which nothing is held, so if the live ladder
+  re-centres while a trade is open the simulator can read a stale mark of the held contract (the real engine keeps subscribing to it).
+- Temporary files: day caches in `data/gpu-work/cache` (deleted), tapes in `data/gpu-work/tapes` (keep; import them with
+  `tapebuild --import-dir` after the rebuild), golden CPU results in `data/gpu-work/golden`.
+- Files touched: `app/replay/{engine.py (on_pass hook), tape.py, gpusim.py, gpukernel.py, gpupack.py, gpuspace.py, gpuspace_build.py,
+  gpumerge.py, tapebuild.py, store.py}`, `app/api/replay_worker_api.py`, `colab/{README.md, build_gpu_notebook.py, replay_gpu.ipynb}`.
+  Backups of the earlier versions: `backend_server_algo/AUTOPILOT/scratch/backups/20261227-gpu/`.
+
 ## 2026-12-27, Colab replay worker + worker API (edited, NOT rebuilt; needs `app` and `sweep`; user request)
 - Goal: run replay (combination, day) pairs on Google Colab, data from the public backend API like the sweep, results and progress
   sent through an API, resumable. NOTE: the replay is the real Python strategy on a simulated clock, so the **GPU is not used**;

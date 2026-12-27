@@ -325,6 +325,34 @@ class Sweep:
         while not self.stop and time.time() < end:
             await asyncio.sleep(1)
 
+    async def _ensure_tapes(self) -> None:
+        """GPU run (2026-12-27): while a day's API cache is still on disk, record its market tapes (3 ITM-offset pairs, ~8 min,
+        one at a time) into `sweep_tape`, so every finished day can be used by the GPU notebook. Never raises: a failure is
+        counted per day (2 tries) and only costs the tapes. `SWEEP_TAPES=0` switches it off."""
+        if os.environ.get("SWEEP_TAPES", "1") != "1" or self.source != "api":
+            return
+        from app.replay import tapebuild
+        pairs = tapebuild._parse_pairs(tapebuild.DEFAULT_PAIRS)
+        for sig in sorted(glob.glob(os.path.join(self.cache_dir, "day-*.sig.json"))):
+            m = re.match(r"day-(\d{4}-\d{2}-\d{2})\.sig\.json$", os.path.basename(sig))
+            if not m or self.failures.get(("__tape__", m.group(1)), 0) >= 2:
+                continue
+            day = m.group(1)
+            try:
+                with open(sig) as f:
+                    if (json.load(f) or {}).get("from") != "api":
+                        continue
+                if not dbsource.cache_is_current(self.cache_dir, day):
+                    continue
+                self._set("recording_tapes", f"day {day}: recording the market tapes for the GPU run", day=day)
+                await self._publish()
+                failed = await tapebuild._run(day, pairs, self.cache_dir, 1, True, log=log)
+                if failed:
+                    self.failures[("__tape__", day)] = self.failures.get(("__tape__", day), 0) + 1
+            except Exception:                                                        # noqa: BLE001
+                self.failures[("__tape__", day)] = self.failures.get(("__tape__", day), 0) + 1
+                log(f"day {day}: recording the tapes FAILED\n{traceback.format_exc()}")
+
     async def pass_once(self, by_id: dict) -> bool:
         conn = await store.connect(self.dsn)
         try:
@@ -335,6 +363,7 @@ class Sweep:
             await conn.close()
         self._set("checking", "looking for days to run")
         self._prune_cache()
+        await self._ensure_tapes()
         self._drop_finished_api_caches(by_id, done)
         days = await asyncio.get_running_loop().run_in_executor(None, self.complete_days, by_id, done)
         todo: Dict[str, List[str]] = {}

@@ -80,6 +80,8 @@ services:
       SWEEP_RANDOM_N: ${SWEEP_RANDOM_N:-300}
       SWEEP_RANDOM_SEED: ${SWEEP_RANDOM_SEED:-20261226}
       SWEEP_SAVE_TRADES: ${SWEEP_SAVE_TRADES:-1}
+      # 2026-12-27: record the market tapes of every cached API day (for the GPU notebook) before its day cache is deleted; 0 = off
+      SWEEP_TAPES: ${SWEEP_TAPES:-1}
       SWEEP_IDLE_S: ${SWEEP_IDLE_S:-300}
       # 2026-12-26: where the replay days come from. api (default) = the backend REST API `historical-data?include_info=true`
       # (ticks of the feeder's tick log; never during market hours; the day cache is a temporary file deleted when the day's runs

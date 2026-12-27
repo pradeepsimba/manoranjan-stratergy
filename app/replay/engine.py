@@ -242,7 +242,7 @@ def _boundaries(day: str) -> List[int]:
 
 async def run_day(day_data: dict, index_hist: dict, overrides: Optional[dict] = None, *,
                   exact: bool = False, use_recorded_settings: bool = True, max_passes: int = 0,
-                  probes: Optional[List[str]] = None) -> dict:
+                  probes: Optional[List[str]] = None, on_pass=None) -> dict:
     """
     day_data   : daydata.load_day_cache() result.
     index_hist : {"bn": [(start_time,o,h,l,c,v)...], "nf": [...]} archive bars from BEFORE this day (oldest first).
@@ -281,13 +281,14 @@ async def run_day(day_data: dict, index_hist: dict, overrides: Optional[dict] = 
     try:
         return await _run(day_data, index_hist, clock, exact, max_passes, wall0, expiries_ok, probes or [],
                           in_trading_window, TradingPhase, closed_tail_closes, iv_lookback_closes,
-                          bn_trade, nf_trade, MarketDataService, scheduler, get_state)
+                          bn_trade, nf_trade, MarketDataService, scheduler, get_state, on_pass)
     finally:
         scheduler._now, market_data.time, option_prices.time = saved
 
 
 async def _run(day_data, index_hist, clock, exact, max_passes, wall0, expiries_ok, probes, in_trading_window, TradingPhase,
-               closed_tail_closes, iv_lookback_closes, bn_trade, nf_trade, MarketDataService, scheduler, get_state) -> dict:
+               closed_tail_closes, iv_lookback_closes, bn_trade, nf_trade, MarketDataService, scheduler, get_state,
+               on_pass=None) -> dict:
     day = day_data["day"]
     st = get_state()
     db = FakeDB()
@@ -454,6 +455,8 @@ async def _run(day_data, index_hist, clock, exact, max_passes, wall0, expiries_o
             except Exception as e:                                           # noqa: BLE001
                 if len(errors) < 20:
                     errors.append(f"{stage.__name__}: {type(e).__name__}: {e}")
+        if on_pass is not None:                                              # observe-only hook (GPU tape recorder); None = off
+            on_pass(clock, st)
 
     def advance_to(target_ms: int, stop_on_wake: bool) -> bool:
         """Deliver every event with r <= target_ms in order (clock = each event's own r). With stop_on_wake, return as
