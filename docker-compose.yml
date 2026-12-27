@@ -58,6 +58,7 @@ services:
     build: .
     image: mano-sweep
     container_name: ${SWEEP_CONTAINER_NAME:-mano-sweep}
+    profiles: ["tools"]          # 2026-12-27 (user request): not started by `up`/deploy; only `docker compose run --rm sweep ...` (tapebuild import)
     restart: unless-stopped
     logging: *default-logging
     user: "${RECORDER_UID:-1000}:${RECORDER_GID:-1000}"

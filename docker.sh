@@ -101,10 +101,10 @@ case "$ACTION" in
         echo "=== Deploying Docker services in background ==="
         # A failed build/start must fail the script (exit status 1): the ssl.sh line below always succeeds, so without this a
         # broken build was reported as success and dep.sh carried on while the app stayed down.
-        # 2026-12-27 (user request): deploy also rebuilds and restarts the replay container (`sweep`), so new replay code or a
-        # new SWEEP_COMBOS takes effect. A restart only loses the run in progress: every finished (combination, day) is
-        # already saved and the sweep resumes by itself. Do not deploy during market hours (09:00-15:40 IST).
-        docker compose up -d --build app caddy nginx sweep || { echo "ERROR: docker compose up --build failed"; exit 1; }
+        # 2026-12-27 (user request): the replay container (`sweep`) is REMOVED from deploy; the GPU notebook in Colab does the replay
+        # work now. The service stays defined (profile "tools") for one-off `docker compose run --rm sweep python -m app.replay.tapebuild ...`.
+        # Do not deploy during market hours (09:00-15:40 IST).
+        docker compose up -d --build app caddy nginx || { echo "ERROR: docker compose up --build failed"; exit 1; }
         bash ./ssl.sh || echo "WARNING: ssl.sh (certificate renewal) failed - containers are already up; fix certbot/snap separately."
         ;;
     stop|--stop|down|--down)
