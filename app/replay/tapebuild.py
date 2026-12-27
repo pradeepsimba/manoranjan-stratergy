@@ -64,6 +64,10 @@ async def _run(day: str, pairs: List[Tuple[float, float]], cache_dir: str, worke
         built_cache = False
         if not dbsource.cache_is_current(cache_dir, day):
             os.makedirs(cache_dir, exist_ok=True)
+            ok, why = apisource.day_status(day)
+            if not ok:
+                log(f"{day}: the API cannot give a usable day: {why}")
+                return len(todo)
             log(f"{day}: building the tick cache from the API ...")
             apisource.build_day_cache(day, cache_dir, log=log)
             built_cache = True
@@ -85,9 +89,9 @@ async def _run(day: str, pairs: List[Tuple[float, float]], cache_dir: str, worke
                     failures += 1
                     log(f"{day} {bn:.0f}/{nf:.0f}: FAILED {type(e).__name__}: {e}")
                     continue
-                if meta["engine_errors"] or meta["n_trades_in_observe_run"]:
+                if meta["engine_errors"] or meta["n_trades_in_observe_run"] or meta["rows"] <= 1000:
                     failures += 1
-                    log(f"{day} {bn:.0f}/{nf:.0f}: REFUSED (engine errors {meta['engine_errors'][:2]}, trades {meta['n_trades_in_observe_run']})")
+                    log(f"{day} {bn:.0f}/{nf:.0f}: REFUSED (engine errors {meta['engine_errors'][:2]}, trades {meta['n_trades_in_observe_run']}, rows {meta['rows']}: too few = the day's data is incomplete)")
                     continue
                 with open(path, "rb") as f:
                     blob = f.read()

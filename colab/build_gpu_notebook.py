@@ -26,21 +26,24 @@ CELL_INTRO = """# GPU replay: every settings combination on the GPU
 
 What this does, in order:
 1. asks for the date(s) and how many combinations to try,
-2. downloads that day's recorded market tape from your server (the tape is built by the server's real replay engine),
+2. pulls that day's market ticks from your **historical-data API** (the server on port 8000; allowed only outside 09:00-15:40 IST)
+   and records the day's **market tape** with the strategy's real replay code, which is packed inside this notebook (cell 5b),
 3. tries the combinations on the GPU, one chunk at a time, and sends **progress** and **results** to your server after every chunk,
 4. if Colab stops, run all cells again with the **same date and number**: it asks the server which chunks are finished and continues.
 
-All the calculation code is inside this notebook (cells 5-6). Nothing is downloaded except the market tapes and the combination
-table. Use **Runtime > Change runtime type > GPU** before running.
+No code is downloaded from your server. The only things fetched are market data (the day's ticks, the earlier index bars used as
+warm-up) and, if a day is too old for the API, a ready-made tape. The notebook installs a few standard Python libraries (pip).
+Use **Runtime > Change runtime type > GPU** before running.
 
-How far to trust it: this is a faster, simplified copy of the strategy (settings-dependent part only), checked against the real
-replay engine on recorded days. The best combinations it finds must be re-checked on the real engine, and with only a few days of
-data the best result is mostly luck."""
+How far to trust it: the GPU part is a faster, simplified copy of the strategy (settings-dependent part only), checked against the
+real replay engine on recorded days. The best combinations it finds must be re-checked on the real engine, and with only a few
+days of data the best result is mostly luck."""
 
 CELL_SETTINGS = '''# 1. Server and token
 import os, sys, json, math, time, getpass, hashlib, urllib.request, urllib.error, urllib.parse, ssl
 
-SERVER = "https://algo.vaangamart.com:8082"      # your strategy server (the one that serves the /replay page)
+SERVER = "https://algo.vaangamart.com:8082"      # your strategy server (the one that serves the /replay page): progress + results go here
+API_BASE = os.environ.get("HIST_API_BASE", "https://algo.vaangamart.com:8000/api")   # your historical-data API: the day's ticks come from here
 EMBEDDED_TOKEN = ""                                # leave empty: the token comes from Colab Secrets or a hidden prompt
 
 
@@ -159,7 +162,7 @@ def _ask_count():
 DAYS = _ask_days()
 N_COMBOS = _ask_count()
 SEED = int(os.environ.get("GPU_SEED", "20261227"))      # same seed + same dates = same combinations (this is what makes resume work)
-CHUNK = int(os.environ.get("GPU_CHUNK", "262144"))      # combinations per chunk (one upload per chunk)
+CHUNK = min(int(os.environ.get("GPU_CHUNK", "262144")), N_COMBOS)   # combinations per chunk (one upload per chunk)
 TOTAL_CHUNKS = -(-N_COMBOS // CHUNK)
 if TOTAL_CHUNKS > 2000:
     raise SystemExit("Too many chunks for the server (limit 2,000): ask for fewer combinations.")
@@ -168,21 +171,106 @@ print(f"Days: {', '.join(DAYS)} | combinations: {N_COMBOS:,} in {TOTAL_CHUNKS} c
 
 CELL_ENGINE_HEAD = "# 4. The calculation code (kernel, tape reader, combination space). Nothing here needs to be edited.\n"
 
-CELL_RUN_SETUP = '''# 6. Download the tapes, compile for the GPU, register the run
-import types
-import numpy as np
+CELL_TAPES = '''# 6. Market tapes: build them here from the historical API (or reuse the ones already on disk)
+import base64, zlib, zipfile, io, subprocess, shutil, glob
+
+TAPE_VERSION_EXPECTED = 1                                                # format of the tape files this notebook's code reads
+TAPE_DIR = os.environ.get("GPU_TAPE_DIR", "/content/gpu-tapes")        # point this at a Drive folder to keep tapes between sessions
+CODE_DIR = "/content/replay-code"
+WORK_DIR = "/content/replay-work"
+os.makedirs(TAPE_DIR, exist_ok=True)
+
+# 6a. unpack the strategy code that is packed in cell 5 (nothing is downloaded)
+_blob = base64.b64decode("".join(CODE_B64.split()))
+if hashlib.sha256(_blob).hexdigest() != CODE_SHA256:
+    raise SystemExit("The packed code in cell 5 was damaged (checksum differs). Re-upload the notebook.")
+shutil.rmtree(CODE_DIR, ignore_errors=True)
+zipfile.ZipFile(io.BytesIO(zlib.decompress(_blob))).extractall(CODE_DIR)
+
+# 6b. standard libraries the strategy code imports (the code itself is not installed from anywhere)
+_need = [m for m in ("asyncpg", "fastapi", "dotenv", "httpx", "websockets") if __import__("importlib.util").util.find_spec(m) is None]
+if _need:
+    _pkg = {"dotenv": "python-dotenv"}
+    print("installing libraries:", ", ".join(_pkg.get(m, m) for m in _need))
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q"] + [_pkg.get(m, m) for m in _need], check=True)
+
+def _tape_file(day, bn, nf):
+    return os.path.join(TAPE_DIR, f"tape-{day}-{int(bn)}-{int(nf)}.npz")
+
+def _tape_ok(path, day, bn, nf):
+    """A tape file on disk is only reused if it is for this day and ITM pair, has the format this code reads, and is not an empty day."""
+    if not os.path.isfile(path):
+        return False
+    try:
+        import numpy as np
+        with np.load(path) as z:
+            meta = json.loads(bytes(z["meta_json"].tolist()).decode())
+            rows = len(z["t"])
+        return (meta["day"] == day and int(meta["bn_offset"]) == int(bn) and int(meta["nf_offset"]) == int(nf)
+                and meta["version"] == TAPE_VERSION_EXPECTED and not meta["engine_errors"] and rows > 1000)
+    except Exception:
+        return False
+
+def _have_all(day):
+    ok = True
+    for bn, nf in space.pairs:
+        f = _tape_file(day, bn, nf)
+        if not _tape_ok(f, day, bn, nf):
+            ok = False
+            if os.path.isfile(f):
+                print(f"  ignoring an unusable tape file: {f}")
+                os.remove(f)
+    return ok
+
+def _from_server(day):
+    have = {(t["bn"], t["nf"]) for t in api("GET", f"/gpu/tapes?day={day}")["tapes"]}
+    missing = [p for p in space.pairs if (float(p[0]), float(p[1])) not in have]
+    if missing:
+        return False
+    for bn, nf in space.pairs:
+        blob = api("GET", f"/gpu/tape?day={day}&bn={bn:g}&nf={nf:g}", raw=True, timeout=300)
+        with open(_tape_file(day, bn, nf), "wb") as f:
+            f.write(blob)
+    return _have_all(day)
 
 SPEC = json.loads(SPEC_JSON)
 space = Space(SPEC)
+TAPE_SOURCE = {}
+for _day in DAYS:
+    if _have_all(_day):
+        TAPE_SOURCE[_day] = "already on disk"
+        continue
+    if os.environ.get("GPU_TAPES_FROM", "") != "server":
+        print(f"{_day}: recording the market tape here (pull ticks from the API, then 3 replays) - this takes a while ...")
+        t0 = time.time()
+        os.makedirs(WORK_DIR, exist_ok=True)
+        idx = api("GET", f"/index-history?day={_day}&days=14")
+        _idx_path = os.path.join(WORK_DIR, f"index-{_day}.json")
+        with open(_idx_path, "w") as f:
+            json.dump(idx, f)
+        env = dict(os.environ, PYTHONPATH=CODE_DIR, TZ="Asia/Kolkata", SWEEP_API_BASE=API_BASE)
+        r = subprocess.run([sys.executable, "-m", "app.replay.colabtape", "--day", _day, "--cache-dir", os.path.join(WORK_DIR, "daycache"),
+                            "--out", TAPE_DIR, "--index-json", _idx_path, "--workers", os.environ.get("GPU_TAPE_WORKERS", "2")],
+                           cwd=WORK_DIR, env=env)
+        if r.returncode == 0 and _have_all(_day):
+            TAPE_SOURCE[_day] = f"recorded here in {(time.time() - t0) / 60:.0f} min"
+            continue
+        print(f"{_day}: could not record the tape here (see the lines above). Trying the server's copy instead ...")
+    if _from_server(_day):
+        TAPE_SOURCE[_day] = "downloaded from your server (ready-made)"
+        continue
+    raise SystemExit(f"{_day}: no tape. The API could not give that day (market hours, or the day is older than the API keeps ticks) "
+                     "and the server has no ready-made tape for it. Pick a more recent weekday, or run after 15:40 IST.")
+for _day in DAYS:
+    print(f"  {_day}: {TAPE_SOURCE[_day]}")
+'''
+
+CELL_RUN_SETUP = '''# 7. Compile for the GPU, check it, register the run
+import types
+import numpy as np
+
 COSTS = np.array(SPEC["costs"], dtype=np.float64)
 LOTS = np.array(SPEC["lots"], dtype=np.float64)
-
-for _day in DAYS:
-    have = {(t["bn"], t["nf"]) for t in api("GET", f"/gpu/tapes?day={_day}")["tapes"]}
-    missing = [p for p in space.pairs if (float(p[0]), float(p[1])) not in have]
-    if missing:
-        raise SystemExit(f"{_day}: the server has no market tape for ITM offsets {missing} yet. On the server run:\\n"
-                         f"    docker compose run --rm sweep python -m app.replay.tapebuild --day {_day}")
 
 if HAVE_GPU:
     run_all = compile_cuda()
@@ -197,15 +285,20 @@ HOST0 = None
 TAPES, TAPE_IDS = {}, []
 for _day in DAYS:
     for g, (bn, nf) in enumerate(space.pairs):
-        blob = api("GET", f"/gpu/tape?day={_day}&bn={bn:g}&nf={nf:g}", raw=True, timeout=300)
-        tp = Tape(blob)
+        tp = Tape(_tape_file(_day, bn, nf))
         if tp.meta["day"] != _day or float(tp.meta["bn_offset"]) != float(bn) or float(tp.meta["nf_offset"]) != float(nf):
-            raise SystemExit(f"{_day} {bn:g}/{nf:g}: the server sent a different tape than asked for")
+            raise SystemExit(f"{_day} {bn:g}/{nf:g}: the tape file is for a different day or ITM offset: {_tape_file(_day, bn, nf)}")
+        if tp.meta["version"] != TAPE_VERSION_EXPECTED:
+            raise SystemExit(f"{_day} {bn:g}/{nf:g}: the tape file has format {tp.meta['version']}, this notebook needs {TAPE_VERSION_EXPECTED}. "
+                             "Delete the file in " + TAPE_DIR + " and run again.")
+        _h = hashlib.sha1()
+        for _k in sorted(tp.a):                                  # content hash: identical tapes give the same run id, whoever built them
+            _h.update(_k.encode()); _h.update(np.ascontiguousarray(tp.a[_k]).tobytes())
         packed = pack_tape(tp, bn, nf)
         if (_day, g) == (DAYS[0], _G0):
             HOST0 = packed
         TAPES[(_day, g)] = tuple(to_dev(a) for a in packed)
-        TAPE_IDS.append(f"{_day}:{bn:g}:{nf:g}:{hashlib.sha1(blob).hexdigest()[:10]}")
+        TAPE_IDS.append(f"{_day}:{bn:g}:{nf:g}:{_h.hexdigest()[:10]}")
         print(f"  tape {_day} ITM {bn:g}/{nf:g}: {tp.R:,} rows")
 COSTS_D, LOTS_D = to_dev(COSTS), to_dev(LOTS)
 LOG_D = to_dev(np.zeros((1, 1, 8)))
@@ -256,7 +349,7 @@ DONE = set(state["done"])
 print(f"Run {RUN_ID}: {len(DONE)} of {TOTAL_CHUNKS} chunk(s) already finished on the server" + (" - continuing." if DONE else "."))
 '''
 
-CELL_RUN = '''# 7. Run (stop it any time; run all cells again with the same date and number to continue)
+CELL_RUN = '''# 8. Run (stop it any time; run all cells again with the same date and number to continue)
 WORKER_ID = "colab-gpu-" + RUN_ID[:8]
 OUTBOX = os.path.join(os.environ.get("GPU_OUTBOX", "/content/gpu-outbox"), RUN_ID)
 os.makedirs(OUTBOX, exist_ok=True)
@@ -353,7 +446,7 @@ except Exception as e:
     raise
 '''
 
-CELL_RESULT = '''# 8. Result (read back from the server, so it also works after a restart)
+CELL_RESULT = '''# 9. Result (read back from the server, so it also works after a restart)
 def _pct(hist, q):
     total = sum(hist)
     if not total:
@@ -408,6 +501,89 @@ RESULT = show(20)
 '''
 
 
+ENTRY_MODULES = ["app.replay.colabtape", "app.replay.tape", "app.replay.apisource", "app.replay.daydata", "app.replay.engine",
+                 "app.replay.combos", "app.replay.dbsource"]
+_SECRET_DSN = re.compile(r"postgres(?:ql)?://[^\"'\s]*")
+
+
+def code_closure() -> list:
+    """Repo files (relative paths) the recording needs: every module reachable by an `import app...` anywhere in a file,
+    including the ones imported inside functions (found by reading the source, not by running it)."""
+    import ast
+    seen, files = set(), set()
+
+    def path_of(mod):
+        p = os.path.join(ROOT, *mod.split("."))
+        if os.path.isdir(p):
+            return os.path.join(p, "__init__.py")
+        return p + ".py" if os.path.exists(p + ".py") else None
+
+    def visit(mod):
+        if mod in seen:
+            return
+        f = path_of(mod)
+        if not f:
+            return
+        seen.add(mod)
+        files.add(os.path.relpath(f, ROOT))
+        parts = mod.split(".")
+        for i in range(1, len(parts)):
+            visit(".".join(parts[:i]))
+        for n in ast.walk(ast.parse(open(f, encoding="utf-8").read())):
+            if isinstance(n, ast.Import):
+                for a in n.names:
+                    if a.name.startswith("app"):
+                        visit(a.name)
+            elif isinstance(n, ast.ImportFrom) and n.level == 0 and n.module and n.module.startswith("app"):
+                visit(n.module)
+                for a in n.names:
+                    visit(n.module + "." + a.name)
+
+    for m in ENTRY_MODULES:
+        visit(m)
+    return sorted(files)
+
+
+def _env_values() -> dict:
+    """KEY -> value of the secret-looking keys of the project's .env (read only to make sure none of it ends up in the notebook; never printed)."""
+    out = {}
+    path = os.path.join(ROOT, ".env")
+    if os.path.isfile(path):
+        for line in open(path, encoding="utf-8", errors="replace"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                v = v.strip().strip("'\"")
+                secret_name = any(w in k.upper() for w in ("TOKEN", "SECRET", "PASSWORD", "DSN", "KEY", "EMAIL", "USER"))
+                if secret_name and len(v) >= 6 and not v.isdigit() and v.lower() not in ("true", "false"):
+                    out[k.strip()] = v
+    return out
+
+
+def pack_code() -> tuple:
+    """(base64 text, sha256 of the decoded bytes, file list): zlib-compressed zip of the strategy code."""
+    import base64
+    import hashlib
+    import io
+    import zipfile
+    import zlib
+    files = code_closure()
+    secrets = _env_values()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for rel in files:
+            text = _SECRET_DSN.sub("postgresql://localhost/unused", open(os.path.join(ROOT, rel), encoding="utf-8").read())
+            for k, v in secrets.items():
+                if v in text:
+                    sys.exit(f"BUILD STOPPED: the value of .env key {k} appears inside {rel}; it would end up in the notebook. Remove it first.")
+            info = zipfile.ZipInfo(rel, date_time=(2026, 1, 1, 0, 0, 0))      # fixed time: the same code gives the same bytes
+            info.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(info, text)
+    blob = zlib.compress(buf.getvalue(), 9)
+    b64 = base64.b64encode(blob).decode()
+    return "\n".join(b64[i:i + 100] for i in range(0, len(b64), 100)), hashlib.sha256(blob).hexdigest(), files
+
+
 def strip_for_embed(text: str) -> str:
     out = []
     for line in text.splitlines():
@@ -435,9 +611,13 @@ def build(token: str = "") -> dict:
     engine = CELL_ENGINE_HEAD + "\n\n".join(parts)
     spec_cell = ("# 5. The combination table (settings of every dial and their values), built from the server's replay settings\n"
                  "SPEC_JSON = r'''" + json.dumps(spec, separators=(",", ":")) + "'''\n")
+    b64, sha, files = pack_code()
+    code_cell = ("# 5b. The strategy's real replay code, packed (no download). It records the market tape of a day from the API ticks.\n"
+                 "# Files inside (" + str(len(files)) + "): " + ", ".join(f.replace("app/", "", 1) for f in files) + "\n"
+                 "CODE_SHA256 = \"" + sha + "\"\nCODE_B64 = \"\"\"\n" + b64 + "\n\"\"\"\n")
     settings = CELL_SETTINGS.replace('EMBEDDED_TOKEN = ""', f'EMBEDDED_TOKEN = "{token}"' if token else 'EMBEDDED_TOKEN = ""', 1)
     cells = [nb_cell("markdown", CELL_INTRO), nb_cell("code", settings), nb_cell("code", CELL_GPU), nb_cell("code", CELL_INPUT),
-             nb_cell("code", engine), nb_cell("code", spec_cell), nb_cell("code", CELL_RUN_SETUP), nb_cell("code", CELL_RUN),
+             nb_cell("code", engine), nb_cell("code", spec_cell), nb_cell("code", code_cell), nb_cell("code", CELL_TAPES), nb_cell("code", CELL_RUN_SETUP), nb_cell("code", CELL_RUN),
              nb_cell("code", CELL_RESULT)]
     return {"cells": cells, "metadata": {"accelerator": "GPU", "colab": {"provenance": [], "gpuType": "T4"},
                                          "kernelspec": {"display_name": "Python 3", "name": "python3"}, "language_info": {"name": "python"}},
