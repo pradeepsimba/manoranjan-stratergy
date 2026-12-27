@@ -291,7 +291,11 @@ function renderGpuResults(res) {
       diff = dials.map(function (d, k) { return r.picks[k] !== d.base ? d.name + '=' + d.tags[r.picks[k]] : null; })
                   .filter(Boolean).join(', ') || '(live settings)';
     } else { diff = 'setting numbers: ' + r.picks.join(','); }
-    const days = (r.days || []).map(function (d) { return d[0].slice(5) + ' ' + rpMoney(d[1] - d[2]); }).join(' / ');
+    // r.days = one [trades, gross, fees] per day of the run, in the run's day order (not a date)
+    const runDays = (res.run && res.run.days) || [];
+    const days = (r.days || []).map(function (d, i) {
+      return (runDays[i] ? String(runDays[i]).slice(5) + ': ' : '') + d[0] + ' trades, ' + rpMoney(d[1] - d[2]);
+    }).join(' / ');
     return '<tr><td class="card-title">' + (i + 1) + '</td>' +
       '<td data-label="Net" class="' + rpCls(r.net) + '">' + rpMoney(r.net) + '</td>' +
       '<td data-label="Gross" class="' + rpCls(r.gross) + '">' + rpMoney(r.gross) + '</td>' +

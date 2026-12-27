@@ -2,6 +2,9 @@
 
 Files with uncommitted changes before pass 6 started (2026-12-24 15:23 UTC): none.
 
+## 2026-12-27 (latest), fix: GPU panel showed only the summary, tables empty (edited, NOT rebuilt; needs `app`; `replay.js?v=5`)
+- Cause: the per-day field of a top row is `[trades, gross, fees]` (one per run day, in the run's day order), not `[date, gross, fees]`; the page called `.slice` on the trade count, threw, and drew neither table. My fake test data had the wrong shape. Now shows "12-23: 10 trades, ₹1,402". Found by reading the real run (20 chunks, run 8e9b82cb3c6576) from the database; the fake-DOM test now uses the real shape. Needs another `app` rebuild.
+
 ## 2026-12-27 (latest), /replay page: "GPU runs (Colab notebook)" panel (edited, NOT rebuilt; needs `app`; user request "yes add the GPU results panel")
 - New login-protected reads in `app/api/replay_api.py`: `GET /api/replay/gpu/runs` (last 20 runs, chunks done/total) and `GET /api/replay/gpu/results?run_id=&top=` (same merge as the token API, run in a thread; the module imports `_merge_run` from `replay_worker_api` lazily because that module imports this one). The page (`static/replay.html`, `js/replay.js?v=4`) shows a run picker, the summary (combinations, profitable share, median/90th/99th percentile of the fully random half), the best 20 combinations in words (only settings that differ from the live ones) and the average net of every value of every setting. It re-reads the runs list every 20 s and merges again only when a chunk was added (a 2000-chunk merge is seconds of CPU).
 - The notebook now registers each dial's name, value tags and live value (`dials` = [{name, tags, base}]), so the page can name the settings; runs from an older notebook show setting numbers only. Rebuilt `colab/replay_gpu.ipynb` and the private token copy.
