@@ -246,7 +246,7 @@ def day_status(day: str, max_gap_s: float = 300.0) -> Tuple[bool, str]:
         res = api.history([cfg.BN_INDEX_TOKEN], frm, to + timedelta(seconds=1), include_info=False)
         candles = res.get(cfg.BN_INDEX_TOKEN, [])
         if not candles:
-            return False, "no candles in the API"
+            return False, "no candles in the API (the market was closed that day - a holiday - or the day is older than the API keeps)"
         starts = sorted(_parse_ts(c["start_time"]) for c in candles)
         d0 = datetime.fromisoformat(day)
         if starts[0] > d0.replace(hour=9, minute=20):
