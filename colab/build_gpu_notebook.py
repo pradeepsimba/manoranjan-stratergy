@@ -26,7 +26,7 @@ CELL_INTRO = """# GPU replay: every settings combination on the GPU
 
 What this does, in order:
 1. asks for the date(s) and how many combinations to try,
-2. pulls that day's market ticks from your **historical-data API** (the server on port 8000; allowed only outside 09:00-15:40 IST)
+2. pulls that day's market ticks from your **historical-data API** (the server on port 8000; today's ticks only after 15:40 IST, earlier days any time)
    and records the day's **market tape** with the strategy's real replay code, which is packed inside this notebook (cell 5b),
 3. tries the combinations on the GPU, one chunk at a time, and sends **progress** and **results** to your server after every chunk,
 4. if Colab stops, run all cells again with the **same date and number**: it asks the server which chunks are finished and continues.
@@ -130,7 +130,7 @@ else:
 '''
 
 CELL_INPUT = '''# 3. Which date(s), how many combinations
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 def _ask_days():
     raw = input("Date(s) to calculate, YYYY-MM-DD (several dates: separate with commas): ").strip()
@@ -143,8 +143,9 @@ def _ask_days():
             d = date.fromisoformat(part)
         except ValueError:
             raise SystemExit(f"'{part}' is not a date like 2026-12-24")
-        if d.weekday() >= 5 or d >= date.today() + timedelta(days=1):
-            raise SystemExit(f"{part}: must be a past weekday (a day the market was open)")
+        _ist_today = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+        if d.weekday() >= 5 or d > _ist_today:
+            raise SystemExit(f"{part}: must be a weekday that is not in the future (a day the market was open; today only after 15:40 IST)")
         days.append(d.isoformat())
     if not days or len(days) > 10:
         raise SystemExit("Enter 1 to 10 dates.")
@@ -153,7 +154,10 @@ def _ask_days():
 
 def _ask_count():
     raw = input("How many combinations? [5,000,000]: ").strip().replace(",", "").replace("_", "")
-    n = int(raw) if raw else 5_000_000
+    try:
+        n = int(raw) if raw else 5_000_000
+    except ValueError:
+        raise SystemExit(f"'{raw}' is not a whole number. Type a number like 5000000.")
     if not 1000 <= n <= 200_000_000:
         raise SystemExit("Choose between 1,000 and 200,000,000 (it is a random sample out of 145 billion possible combinations).")
     return n
@@ -166,7 +170,7 @@ CHUNK = min(int(os.environ.get("GPU_CHUNK", "262144")), N_COMBOS)   # combinatio
 TOTAL_CHUNKS = -(-N_COMBOS // CHUNK)
 if TOTAL_CHUNKS > 2000:
     raise SystemExit("Too many chunks for the server (limit 2,000): ask for fewer combinations.")
-print(f"Days: {', '.join(DAYS)} | combinations: {N_COMBOS:,} in {TOTAL_CHUNKS} chunk(s) of {CHUNK:,}")
+print(f"Days: {', '.join(DAYS)} | {TOTAL_CHUNKS} chunk(s) of {CHUNK:,} combinations = {TOTAL_CHUNKS * CHUNK:,} in total (calculated in whole chunks, so a number that is not a multiple of {CHUNK:,} is rounded up)")
 '''
 
 CELL_ENGINE_HEAD = "# 4. The calculation code (kernel, tape reader, combination space). Nothing here needs to be edited.\n"
@@ -223,15 +227,40 @@ def _have_all(day):
     return ok
 
 def _from_server(day):
-    have = {(t["bn"], t["nf"]) for t in api("GET", f"/gpu/tapes?day={day}")["tapes"]}
+    try:
+        have = {(t["bn"], t["nf"]) for t in api("GET", f"/gpu/tapes?day={day}")["tapes"]}
+    except ApiError as e:
+        print(f"  (the server could not list ready-made tapes: {e})")
+        return False
     missing = [p for p in space.pairs if (float(p[0]), float(p[1])) not in have]
     if missing:
         return False
     for bn, nf in space.pairs:
-        blob = api("GET", f"/gpu/tape?day={day}&bn={bn:g}&nf={nf:g}", raw=True, timeout=300)
+        try:
+            blob = api("GET", f"/gpu/tape?day={day}&bn={bn:g}&nf={nf:g}", raw=True, timeout=300)
+        except ApiError as e:
+            print(f"  (the server could not send the tape {bn:g}/{nf:g}: {e})")
+            return False
         with open(_tape_file(day, bn, nf), "wb") as f:
             f.write(blob)
     return _have_all(day)
+
+def _market_open_now(day):
+    """Your server refuses TODAY's ticks while the market is open (09:00-15:40 IST, Mon-Fri); past days can be pulled any time."""
+    from datetime import datetime, timezone, timedelta
+    now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+    return (now.weekday() < 5 and (9, 0) <= (now.hour, now.minute) < (15, 40) and day >= now.date().isoformat()), now
+
+def _tape_workers():
+    """Each tape worker loads the whole day (about 2-3 GB for a busy day): two at once only when the machine has plenty of memory."""
+    if os.environ.get("GPU_TAPE_WORKERS"):
+        return os.environ["GPU_TAPE_WORKERS"]
+    try:
+        with open("/proc/meminfo") as f:
+            gb = int(f.readline().split()[1]) / 1048576.0
+    except Exception:
+        gb = 0
+    return "2" if gb >= 20 else "1"
 
 SPEC = json.loads(SPEC_JSON)
 space = Space(SPEC)
@@ -240,27 +269,42 @@ for _day in DAYS:
     if _have_all(_day):
         TAPE_SOURCE[_day] = "already on disk"
         continue
-    if os.environ.get("GPU_TAPES_FROM", "") != "server":
+    _mk, _now = _market_open_now(_day)
+    if _mk and os.environ.get("GPU_TAPES_FROM", "") != "server":
+        print(f"{_day}: it is {_now:%H:%M} IST on a weekday, so the market is open. Your server does not allow pulling TODAY's ticks between "
+              "09:00 and 15:40 IST (it would slow the live trading). Run this cell again after 15:40 IST, or pick an earlier day. Looking for a ready-made tape on the server instead ...")
+    elif os.environ.get("GPU_TAPES_FROM", "") != "server":
         print(f"{_day}: recording the market tape here (pull ticks from the API, then 3 replays) - this takes a while ...")
         t0 = time.time()
         os.makedirs(WORK_DIR, exist_ok=True)
-        idx = api("GET", f"/index-history?day={_day}&days=14")
+        try:
+            idx = api("GET", f"/index-history?day={_day}&days=14")
+        except ApiError as e:
+            raise SystemExit(f"{_day}: cannot get the earlier index bars from your server ({e}). They are needed as warm-up; the strategy app on "
+                             "port 8082 must be running with the replay routes (deploy needed).")
         _idx_path = os.path.join(WORK_DIR, f"index-{_day}.json")
         with open(_idx_path, "w") as f:
             json.dump(idx, f)
-        env = dict(os.environ, PYTHONPATH=CODE_DIR, TZ="Asia/Kolkata", SWEEP_API_BASE=API_BASE)
-        r = subprocess.run([sys.executable, "-m", "app.replay.colabtape", "--day", _day, "--cache-dir", os.path.join(WORK_DIR, "daycache"),
-                            "--out", TAPE_DIR, "--index-json", _idx_path, "--workers", os.environ.get("GPU_TAPE_WORKERS", "2")],
-                           cwd=WORK_DIR, env=env)
-        if r.returncode == 0 and _have_all(_day):
+        env = dict(os.environ, PYTHONPATH=CODE_DIR, TZ="Asia/Kolkata", SWEEP_API_BASE=API_BASE, PYTHONUNBUFFERED="1")
+        proc = subprocess.Popen([sys.executable, "-u", "-m", "app.replay.colabtape", "--day", _day, "--cache-dir", os.path.join(WORK_DIR, "daycache"),
+                                 "--out", TAPE_DIR, "--index-json", _idx_path, "--workers", _tape_workers()],
+                                cwd=WORK_DIR, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        for _line in proc.stdout:                                  # show what the tape builder says (a plain subprocess prints nothing in Colab)
+            print("   | " + _line.rstrip())
+        proc.wait()
+        if proc.returncode == 0 and _have_all(_day):
             TAPE_SOURCE[_day] = f"recorded here in {(time.time() - t0) / 60:.0f} min"
+            if not TAPE_DIR.startswith("/content/drive"):
+                print(f"  note: the tapes are saved in {TAPE_DIR}, which Colab erases when it disconnects. To resume later without pulling the day again, "
+                      "mount Google Drive and set GPU_TAPE_DIR=/content/drive/MyDrive/gpu-tapes before running this cell.")
             continue
         print(f"{_day}: could not record the tape here (see the lines above). Trying the server's copy instead ...")
     if _from_server(_day):
         TAPE_SOURCE[_day] = "downloaded from your server (ready-made)"
         continue
-    raise SystemExit(f"{_day}: no tape. The API could not give that day (market hours, or the day is older than the API keeps ticks) "
-                     "and the server has no ready-made tape for it. Pick a more recent weekday, or run after 15:40 IST.")
+    raise SystemExit(f"{_day}: no tape. " + ("The market is open right now, so the ticks cannot be pulled before 15:40 IST; run this cell again after that. "
+                     if _mk else "The API could not give that day (see the lines above; it keeps ticks only about 4 days). ")
+                     + "The server has no ready-made tape for it either.")
 for _day in DAYS:
     print(f"  {_day}: {TAPE_SOURCE[_day]}")
 '''
@@ -338,7 +382,7 @@ if HAVE_GPU:
         raise SystemExit("SELF-TEST FAILED: the GPU gives different numbers than the CPU for the same combinations. Do not trust a run; "
                          "report this (GPU: " + _gpu_name() + ").")
     RATE = len(_big) / _dt
-    _est = N_COMBOS * len(DAYS) / RATE
+    _est = TOTAL_CHUNKS * CHUNK * len(DAYS) / RATE
     print(f"GPU self-test passed ({len(_small)} combinations equal to the CPU build). Measured {RATE:,.0f} combinations per second "
           f"(one day) -> about {_est / 60:.0f} minutes for your run (rough: includes no upload time).")
 
@@ -384,11 +428,12 @@ def upload(chunk, data, path=None):
 
 
 def compute_chunk(c):
-    picks = space.picks(c * CHUNK, CHUNK, SEED)
+    n = CHUNK                                                  # always whole chunks: that is what lets a later, bigger run reuse finished chunks
+    picks = space.picks(c * CHUNK, n, SEED)
     pp_all = space.rows(picks)
     valid = space.valid(pp_all)
     pair = space.pair_index(picks)
-    per_day = np.zeros((CHUNK, len(DAYS), 3))                 # trades, gross, fees
+    per_day = np.zeros((n, len(DAYS), 3))                     # trades, gross, fees
     for g in range(len(space.pairs)):
         idx = np.nonzero(valid & (pair == g))[0]
         for s0 in range(0, idx.size, SUB):
@@ -434,8 +479,23 @@ try:
         eta = el / n_new * (len(todo) - n_new)
         print(f"chunk {c + 1}/{TOTAL_CHUNKS}: {res['valid']:,} combinations, {res['with_trades']:,} traded, best net {res['best']:,.0f} "
               f"| {time.time() - t0:.0f}s, about {eta / 60:.1f} min left")
-    progress("finished", f"all {TOTAL_CHUNKS} chunk(s) done", len(DONE), TOTAL_CHUNKS)
-    print("Finished. Run the next cell for the result.")
+    for _try in range(5):                                      # chunks whose upload failed earlier: try again
+        _left = [f for f in sorted(os.listdir(OUTBOX)) if f.endswith(".json")]
+        if not _left:
+            break
+        for _f in _left:
+            with open(os.path.join(OUTBOX, _f)) as fh:
+                if upload(int(_f[:-5]), json.load(fh), os.path.join(OUTBOX, _f)):
+                    DONE.add(int(_f[:-5]))
+        time.sleep(5)
+    _left = [f for f in os.listdir(OUTBOX) if f.endswith(".json")]
+    if _left:
+        progress("error", f"{len(_left)} chunk(s) not uploaded", len(DONE), TOTAL_CHUNKS, error="upload failed; run the notebook again")
+        print(f"WARNING: {len(_left)} chunk(s) calculated but NOT on the server yet (saved in {OUTBOX}). Run all cells again with the same date "
+              "and number to upload them. The result is incomplete until then.")
+    else:
+        progress("finished", f"all {TOTAL_CHUNKS} chunk(s) done", len(DONE), TOTAL_CHUNKS)
+        print("Finished. Run the next cell for the result.")
 except KeyboardInterrupt:
     progress("stopped", f"stopped by user after {len(DONE)} of {TOTAL_CHUNKS} chunks", len(DONE), TOTAL_CHUNKS)
     print("Stopped. Run all cells again with the same date and number to continue.")

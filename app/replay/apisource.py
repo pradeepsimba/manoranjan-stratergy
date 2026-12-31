@@ -11,7 +11,8 @@ How a day is fetched (kept small on purpose: the API has 12 request slots and al
   - only `stock_symbol` is sent (no `stockname`), so the stockname-matching quirk and old numeric-token rows are not in play;
   - one 15-minute window at a time, a few symbols per request, one request at a time with a short pause;
   - each window is sorted and handed on before the next is fetched (memory stays bounded);
-  - never while the market is open (09:00-15:40 IST on weekdays): a replay must not slow the live feed's own backend.
+  - TODAY's data never while the market is open (09:00-15:40 IST on weekdays) - changed 2026-12-31: past days may be pulled at any
+    time, but a full day is ~860 requests / 1.2 GB through the backend that also serves the live feed, so prefer after hours.
 Option contracts of a past day cannot be listed from the API (the poller deletes old strikes), so the candidates are built:
 every strike on the grid that the index could need (index range of the day +/- the largest ITM offset any combination uses
 + a margin), CE and PE, for the nearest expiry by the same local rule the replay engine uses. An empty reply is fine.
@@ -55,9 +56,13 @@ def market_open_now(now: Optional[datetime] = None) -> bool:
     return now.weekday() < 5 and (9, 0) <= (now.hour, now.minute) < (15, 40)
 
 
-def _guard() -> None:
-    if market_open_now() and os.environ.get("SWEEP_API_ANYTIME", "0") != "1":
-        raise MarketOpen("market hours (09:00-15:40 IST): the replay does not pull ticks from the API now")
+def _guard(frm: Optional[datetime] = None) -> None:
+    """Refuse while the market is open, but only for TODAY's data (user decision 2026-12-31: "restrict only the current day's data";
+    a past day may be pulled at any time). `frm` is the start of the requested window (naive IST); None = treat as today."""
+    if os.environ.get("SWEEP_API_ANYTIME", "0") == "1" or not market_open_now():
+        return
+    if frm is None or frm.date() >= datetime.now(IST).date():
+        raise MarketOpen("market hours (09:00-15:40 IST): today's ticks are not pulled from the API now (past days are fine)")
 
 
 def _env_int(name: str, default: int, lo: int, hi: int) -> int:
@@ -82,7 +87,7 @@ class Api:
 
     def history(self, symbols: List[str], frm: datetime, to: datetime, include_info: bool) -> Dict[str, list]:
         """{symbol: [candle dicts]} of 1m candles in [frm, to). Raises after `_RETRIES` failed attempts."""
-        _guard()
+        _guard(frm)
         params = {"from_date": frm.strftime("%Y-%m-%dT%H:%M:%S"), "to_date": to.strftime("%Y-%m-%dT%H:%M:%S")}
         if include_info:
             params["include_info"] = "true"

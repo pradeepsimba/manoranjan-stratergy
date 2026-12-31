@@ -122,7 +122,7 @@ def run(day: str, pairs: List[Tuple[float, float]], cache_dir: str, out_dir: str
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--day", required=True, help="YYYY-MM-DD, a past weekday")
+    ap.add_argument("--day", required=True, help="YYYY-MM-DD, a weekday that is not in the future (today only after 15:40 IST)")
     ap.add_argument("--pairs", default=DEFAULT_PAIRS)
     ap.add_argument("--cache-dir", required=True)
     ap.add_argument("--out", required=True)
@@ -131,8 +131,8 @@ def main() -> int:
     ap.add_argument("--keep-cache", action="store_true")
     a = ap.parse_args()
     d = date.fromisoformat(a.day)
-    if d.weekday() >= 5 or d >= datetime.now(IST).date():
-        print("day must be a past weekday", file=sys.stderr)
+    if d.weekday() >= 5 or d > datetime.now(IST).date():       # today is allowed: the API guard refuses it while the market is open
+        print("day must be a weekday that is not in the future", file=sys.stderr)
         return 2
     return 1 if run(a.day, _parse_pairs(a.pairs), a.cache_dir, a.out, a.index_json, a.workers, a.keep_cache) else 0
 

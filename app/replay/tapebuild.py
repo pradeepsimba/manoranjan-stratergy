@@ -7,7 +7,7 @@ A tape (app/replay/tape.py) is what the GPU run simulates over: the engine runs 
 switched off and records the market-only state of every pass (basket score, day colour, option prices...). The GPU notebook
 downloads these tapes from /api/replay-worker/gpu/tape, so it needs no strategy code of its own.
 
-Steps: make sure the day's tick cache exists (pulled from the backend API, never in market hours - `apisource.MarketOpen`),
+Steps: make sure the day's tick cache exists (pulled from the backend API, today's day never in market hours - `apisource.MarketOpen`; a past day is allowed any time, but this runs three CPU-heavy replays on the live machine, so run it after hours),
 run `tape.observe_day` in separate spawned processes (the engine allows one run per process; ~2-3 min each, 3 pairs), store
 the .npz files in `sweep_tape`, delete the day cache again if this tool built it (`--keep-cache` keeps it).
 An up-to-date tape (same tape and engine version) is skipped. Tapes of days older than the API keeps ticks (about 4 days)
@@ -159,7 +159,7 @@ async def _import_dir(folder: str, log=print) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--import-dir", help="store already recorded tape-*.npz files from this folder instead of recording")
-    ap.add_argument("--day", help="YYYY-MM-DD, a past weekday")
+    ap.add_argument("--day", help="YYYY-MM-DD, a weekday that is not in the future (today only after 15:40 IST)")
     ap.add_argument("--pairs", default=DEFAULT_PAIRS, help="ITM offset pairs BN/NF, comma separated")
     ap.add_argument("--cache-dir", default=os.environ.get("SWEEP_CACHE_DIR", "/data/replay-cache"))
     ap.add_argument("--workers", type=int, default=2)
@@ -170,8 +170,8 @@ def main() -> int:
     if not a.day:
         ap.error("--day is required (or --import-dir)")
     d = date.fromisoformat(a.day)
-    if d.weekday() >= 5 or d >= datetime.now(IST).date():
-        print("day must be a past weekday", file=sys.stderr)
+    if d.weekday() >= 5 or d > datetime.now(IST).date():       # today is allowed: the API guard refuses it while the market is open
+        print("day must be a weekday that is not in the future", file=sys.stderr)
         return 2
     return 1 if asyncio.run(_run(a.day, _parse_pairs(a.pairs), a.cache_dir, a.workers, a.keep_cache)) else 0
 
